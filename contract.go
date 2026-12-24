@@ -36,9 +36,12 @@ type ContractError struct {
 	Violations []Violation `json:"violations"`
 }
 
-// Violation is one bad value: a JSON Pointer into the checked document
-// ("" when the fault is not tied to one value) and what is wrong.
+// Violation is one bad value: its error code (E_..., the spec's
+// validation rules; "" for an output fault), a JSON Pointer into the
+// checked document ("" when the fault is not tied to one value) and what
+// is wrong.
 type Violation struct {
+	Code    string `json:"code,omitempty"`
 	Pointer string `json:"pointer"`
 	Message string `json:"message"`
 }
@@ -51,6 +54,9 @@ func (e *ContractError) Error() string {
 			fmt.Fprintf(&b, "; %s: %s", v.Pointer, v.Message)
 		} else {
 			fmt.Fprintf(&b, "; %s", v.Message)
+		}
+		if v.Code != "" {
+			fmt.Fprintf(&b, " (%s)", v.Code)
 		}
 	}
 	return b.String()
@@ -72,9 +78,9 @@ func ExitCode(err error) int {
 // Violations collects faults so all of them are reported at once.
 type Violations []Violation
 
-// Add records one fault that is not tied to a single value.
-func (v *Violations) Add(format string, a ...any) {
-	*v = append(*v, Violation{Message: fmt.Sprintf(format, a...)})
+// Add records one fault, with its code, that is not tied to a single value.
+func (v *Violations) Add(code, format string, a ...any) {
+	*v = append(*v, Violation{Code: code, Message: fmt.Sprintf(format, a...)})
 }
 
 // Err is nil when nothing was collected, else one ContractError of this
@@ -83,13 +89,21 @@ func (v Violations) Err(side, contract string) error {
 	if len(v) == 0 {
 		return nil
 	}
-	sort.Slice(v, func(i, j int) bool { return v[i].Pointer+v[i].Message < v[j].Pointer+v[j].Message })
+	sort.Slice(v, func(i, j int) bool {
+		if v[i].Pointer != v[j].Pointer {
+			return v[i].Pointer < v[j].Pointer
+		}
+		if v[i].Code != v[j].Code {
+			return v[i].Code < v[j].Code
+		}
+		return v[i].Message < v[j].Message
+	})
 	return &ContractError{Stage: "transform", Side: side, Contract: contract, Violations: v}
 }
 
 // Errorf is a ContractError with a single fault.
-func Errorf(side, contract, format string, a ...any) error {
+func Errorf(side, contract, code, format string, a ...any) error {
 	var v Violations
-	v.Add(format, a...)
+	v.Add(code, format, a...)
 	return v.Err(side, contract)
 }

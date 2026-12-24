@@ -158,3 +158,37 @@ func readAll(t *testing.T, s *Snapshot) []byte {
 	}
 	return []byte(b.String())
 }
+
+// The statement rules and the default-version rule: each broken rule is
+// one violation with its code, all in one input error.
+func TestStatementAndVersionRules(t *testing.T) {
+	db := newDB(t)
+	bad := `{"Statement":[{"Effect":"Maybe","Action":"iam:CreateAccessKey","Resource":"*"},{"Effect":"Allow","Resource":"*"},{"Effect":"Allow","Action":"s3:GetObject"}]}`
+	user(t, db, "u", managed(t, db, "bad", bad))
+	serviceRole(t, db, "r", `{"Statement":[{"Effect":"Allow","Action":"sts:AssumeRole"}]}`)
+	pol := managed(t, db, "versioned", allow("*", "*"))
+	addVersion(t, db, pol, "v1", false, allow("*", "*"))
+	_, err := Transform(context.Background(), db, Options{})
+	var ce *transform.ContractError
+	if !errors.As(err, &ce) || transform.ExitCode(err) != transform.ExitInputError {
+		t.Fatalf("want an input ContractError, got %v", err)
+	}
+	var codes []string
+	for _, v := range ce.Violations {
+		codes = append(codes, v.Code)
+	}
+	slices.Sort(codes)
+	want := []string{codeDefaultMissing, codeStatementEffect, codeStatementNoAction, codeStatementNoPrincipal, codeStatementNoResource}
+	if !slices.Equal(codes, want) {
+		t.Fatalf("codes %v, want %v: %v", codes, want, err)
+	}
+}
+
+// A trust policy needs no Resource, and NotPrincipal counts as a principal.
+func TestTrustPolicyRules(t *testing.T) {
+	db := newDB(t)
+	serviceRole(t, db, "r", `{"Statement":[{"Effect":"Deny","NotPrincipal":{"AWS":"arn:aws:iam::000000000000:root"},"Action":"sts:AssumeRole"}]}`)
+	if _, err := Transform(context.Background(), db, Options{}); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -608,11 +608,14 @@ SELECT at.principal, at.policy_arn, v.version_id, v.is_default, v.document
 // even when no principal holds the policy.
 const versionsSQL = `SELECT policy_arn, version_id, document FROM iam_policy_version ORDER BY policy_arn, version_id`
 
+// noDefaultVersionSQL lists customer policies whose versions name no default.
+const noDefaultVersionSQL = `SELECT policy_arn FROM iam_policy_version GROUP BY policy_arn HAVING sum(is_default = 1) = 0 ORDER BY policy_arn`
+
 const trustSQL = `SELECT arn, assume_role_policy FROM iam_role ORDER BY arn`
 
 // loadPrincipals reads every user and role with the rows SQL joins to it.
 // A bad row is passed to fail and loading goes on, so every fault is found.
-func loadPrincipals(ctx context.Context, db *sql.DB, fail func(string, ...any)) ([]principal, error) {
+func loadPrincipals(ctx context.Context, db *sql.DB, fail func(code, format string, a ...any)) ([]principal, error) {
 	var out []principal
 	index := map[string]int{}
 	err := query(ctx, db, principalsSQL, func(cols []sql.NullString) error {
@@ -626,14 +629,15 @@ func loadPrincipals(ctx context.Context, db *sql.DB, fail func(string, ...any)) 
 	err = query(ctx, db, policiesSQL, func(cols []sql.NullString) error {
 		owner, source, doc := cols[0].String, cols[1].String, cols[2]
 		if !doc.Valid {
-			fail("%s: policy %s not in snapshot", owner, source)
+			fail(codePolicyNotInInput, "%s: policy %s not in snapshot", owner, source)
 			return nil
 		}
 		d, err := parseDocument(doc.String)
 		if err != nil {
-			fail("%s policy %s: %v", owner, source, err)
+			fail(codeDocumentInvalid, "%s policy %s: %v", owner, source, err)
 			return nil
 		}
+		checkStatements(d, false, owner+" policy "+source, fail)
 		p := &out[index[owner]]
 		p.policies = append(p.policies, policy{Source: source, Doc: d})
 		return nil
@@ -644,14 +648,15 @@ func loadPrincipals(ctx context.Context, db *sql.DB, fail func(string, ...any)) 
 	err = query(ctx, db, boundarySQL, func(cols []sql.NullString) error {
 		owner, arn, doc := cols[0].String, cols[1].String, cols[2]
 		if !doc.Valid {
-			fail("%s: permissions boundary %s not in snapshot", owner, arn)
+			fail(codePolicyNotInInput, "%s: permissions boundary %s not in snapshot", owner, arn)
 			return nil
 		}
 		d, err := parseDocument(doc.String)
 		if err != nil {
-			fail("%s boundary %s: %v", owner, arn, err)
+			fail(codeDocumentInvalid, "%s boundary %s: %v", owner, arn, err)
 			return nil
 		}
+		checkStatements(d, false, owner+" boundary "+arn, fail)
 		out[index[owner]].boundary = &d
 		return nil
 	})
@@ -688,7 +693,7 @@ func loadPrincipals(ctx context.Context, db *sql.DB, fail func(string, ...any)) 
 
 // loadAccount reads what the resolvers need beyond the principals. Each
 // query reads one table; nothing here combines tables.
-func loadAccount(ctx context.Context, db *sql.DB, principals []principal, fail func(string, ...any)) (*account, error) {
+func loadAccount(ctx context.Context, db *sql.DB, principals []principal, fail func(code, format string, a ...any)) (*account, error) {
 	a := &account{trustedBy: map[string][]string{}}
 	for _, p := range principals {
 		if p.kind == "user" {
@@ -704,11 +709,21 @@ func loadAccount(ctx context.Context, db *sql.DB, principals []principal, fail f
 		return nil, err
 	}
 	err := query(ctx, db, versionsSQL, func(c []sql.NullString) error {
+		label := "policy " + c[0].String + " version " + c[1].String
 		if !c[2].Valid {
-			fail("policy %s version %s: no document", c[0].String, c[1].String)
-		} else if _, err := parseDocument(c[2].String); err != nil {
-			fail("policy %s version %s: %v", c[0].String, c[1].String, err)
+			fail(codeDocumentInvalid, "%s: no document", label)
+		} else if d, err := parseDocument(c[2].String); err != nil {
+			fail(codeDocumentInvalid, "%s: %v", label, err)
+		} else {
+			checkStatements(d, false, label, fail)
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	err = query(ctx, db, noDefaultVersionSQL, func(c []sql.NullString) error {
+		fail(codeDefaultMissing, "policy %s has versions but none is the default", c[0].String)
 		return nil
 	})
 	if err != nil {
@@ -720,9 +735,10 @@ func loadAccount(ctx context.Context, db *sql.DB, principals []principal, fail f
 		if c[1].Valid {
 			d, err := parseDocument(c[1].String)
 			if err != nil {
-				fail("%s trust policy: %v", r.arn, err)
+				fail(codeDocumentInvalid, "%s trust policy: %v", r.arn, err)
 				return nil
 			}
+			checkStatements(d, true, r.arn+" trust policy", fail)
 			r.trust = d
 		} // no trust policy: no one may assume it
 		a.roleTrust = append(a.roleTrust, r)

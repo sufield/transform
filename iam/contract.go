@@ -11,18 +11,30 @@ import (
 	"github.com/sufield/transform"
 )
 
+// Input error codes, as the spec's validation rules name them.
+const (
+	codeInputShape           = "E_INPUT_SHAPE"
+	codePolicyNotInInput     = "E_POLICY_NOT_IN_INPUT"
+	codeDocumentInvalid      = "E_POLICY_DOCUMENT_INVALID"
+	codeStatementEffect      = "E_STATEMENT_EFFECT"
+	codeStatementNoAction    = "E_STATEMENT_NO_ACTION"
+	codeStatementNoResource  = "E_STATEMENT_NO_RESOURCE"
+	codeStatementNoPrincipal = "E_STATEMENT_NO_PRINCIPAL"
+	codeDefaultMissing       = "E_DEFAULT_VERSION_MISSING"
+)
+
 // The IAM stage contracts, as named in transform.PipelineSchema.
 const (
 	inputContract  = "CapturedIAM"
 	outputContract = "IamSnapshot"
 )
 
-func inputError(format string, a ...any) error {
-	return transform.Errorf("input", inputContract, format, a...)
+func inputError(code, format string, a ...any) error {
+	return transform.Errorf("input", inputContract, code, format, a...)
 }
 
 func outputError(format string, a ...any) error {
-	return transform.Errorf("output", outputContract, format, a...)
+	return transform.Errorf("output", outputContract, "", format, a...)
 }
 
 // Captured exports the snapshot tables as one CapturedIAM document: a
@@ -42,7 +54,7 @@ func Captured(ctx context.Context, db *sql.DB) ([]byte, error) {
 		}
 		rows, err := db.QueryContext(ctx, `SELECT `+strings.Join(quoted, ", ")+` FROM `+table+order)
 		if err != nil {
-			return nil, inputError("table %s: %v", table, err)
+			return nil, inputError(codeInputShape, "table %s: %v", table, err)
 		}
 		vals := make([]any, len(cols))
 		for i := range vals {

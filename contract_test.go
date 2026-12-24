@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -12,14 +13,17 @@ func TestViolationsErr(t *testing.T) {
 	if v.Err("input", "C") != nil {
 		t.Fatal("no faults must give a nil error")
 	}
-	v.Add("b")
-	v.Add("a")
+	v.Add("E_B", "b")
+	v.Add("E_A", "z")
 	err := v.Err("input", "C")
 	var ce *ContractError
-	if !errors.As(err, &ce) || ExitCode(err) != ExitInputError || ce.Violations[0].Message != "a" {
-		t.Fatalf("want a sorted input ContractError, got %v", err)
+	if !errors.As(err, &ce) || ExitCode(err) != ExitInputError || ce.Violations[0].Code != "E_A" {
+		t.Fatalf("want an input ContractError sorted by code, got %v", err)
 	}
-	if ExitCode(Errorf("output", "C", "x")) != ExitInternal || ExitCode(errors.New("x")) != 0 {
+	if !strings.Contains(err.Error(), "z (E_A)") {
+		t.Fatalf("the message must name the code: %v", err)
+	}
+	if ExitCode(Errorf("output", "C", "", "x")) != ExitInternal || ExitCode(errors.New("x")) != 0 {
 		t.Fatal("exit codes: output is 4, a plain error 0")
 	}
 }

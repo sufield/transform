@@ -814,6 +814,11 @@
               "message"
             ],
             "properties": {
+              "code": {
+                "type": "string",
+                "pattern": "^E_[A-Z_]+$",
+                "description": "the validation rule broken, as transform-spec.md names it; absent for an output fault"
+              },
               "pointer": {
                 "type": "string",
                 "description": "JSON Pointer to the bad value; empty when not tied to one value"

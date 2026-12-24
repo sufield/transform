@@ -25,14 +25,15 @@ func (s *strs) UnmarshalJSON(b []byte) error {
 }
 
 type statement struct {
-	Sid         string                     `json:"Sid"`
-	Effect      string                     `json:"Effect"`
-	Action      strs                       `json:"Action"`
-	NotAction   strs                       `json:"NotAction"`
-	Resource    strs                       `json:"Resource"`
-	NotResource strs                       `json:"NotResource"`
-	Condition   map[string]json.RawMessage `json:"Condition"`
-	Principal   json.RawMessage            `json:"Principal"`
+	Sid          string                     `json:"Sid"`
+	Effect       string                     `json:"Effect"`
+	Action       strs                       `json:"Action"`
+	NotAction    strs                       `json:"NotAction"`
+	Resource     strs                       `json:"Resource"`
+	NotResource  strs                       `json:"NotResource"`
+	Condition    map[string]json.RawMessage `json:"Condition"`
+	Principal    json.RawMessage            `json:"Principal"`
+	NotPrincipal json.RawMessage            `json:"NotPrincipal"`
 }
 
 // awsPrincipals returns the AWS principals a trust statement names;
@@ -148,4 +149,27 @@ func parseDocument(text string) (document, error) {
 		text = dec
 	}
 	return d, json.Unmarshal([]byte(text), &d)
+}
+
+// checkStatements applies the spec's statement rules to one document, as
+// identity policy or (trust) as role trust policy, and reports each broken
+// rule through fail with its code. label names the document.
+func checkStatements(d document, trust bool, label string, fail func(code, format string, a ...any)) {
+	empty := func(r json.RawMessage) bool { return len(r) == 0 || string(r) == "null" }
+	for i, st := range d.Statement {
+		id := statementID(st, i)
+		if !strings.EqualFold(st.Effect, "Allow") && !strings.EqualFold(st.Effect, "Deny") {
+			fail(codeStatementEffect, "%s statement %s: Effect %q is not Allow or Deny", label, id, st.Effect)
+		}
+		if len(st.Action) == 0 && len(st.NotAction) == 0 {
+			fail(codeStatementNoAction, "%s statement %s: no Action or NotAction", label, id)
+		}
+		if trust {
+			if empty(st.Principal) && empty(st.NotPrincipal) {
+				fail(codeStatementNoPrincipal, "%s statement %s: no Principal or NotPrincipal", label, id)
+			}
+		} else if len(st.Resource) == 0 && len(st.NotResource) == 0 {
+			fail(codeStatementNoResource, "%s statement %s: no Resource or NotResource", label, id)
+		}
+	}
 }
