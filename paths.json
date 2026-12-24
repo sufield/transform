@@ -1,0 +1,377 @@
+[
+  {
+    "pathfinding_id": "iam-002",
+    "actions": [
+      "iam:CreateAccessKey"
+    ],
+    "target": "user",
+    "field": "create_access_key",
+    "control": "CTL.IAM.ESCALATE.CREATEACCESSKEY.001"
+  },
+  {
+    "pathfinding_id": "iam-001",
+    "actions": [
+      "iam:CreatePolicyVersion"
+    ],
+    "target": "own_policy",
+    "field": "create_policy_version",
+    "control": "CTL.IAM.ESCALATE.CREATEPOLICYVERSION.001"
+  },
+  {
+    "pathfinding_id": "bishopfox-privesc2",
+    "actions": [
+      "iam:SetDefaultPolicyVersion"
+    ],
+    "target": "own_policy_versions",
+    "field": "create_policy_version",
+    "control": "CTL.IAM.ESCALATE.CREATEPOLICYVERSION.001"
+  },
+  {
+    "pathfinding_id": "iam-004",
+    "actions": [
+      "iam:CreateLoginProfile"
+    ],
+    "target": "user",
+    "field": "create_login_profile",
+    "control": "CTL.IAM.ESCALATE.CREATELOGINPROFILE.001"
+  },
+  {
+    "pathfinding_id": "iam-006",
+    "actions": [
+      "iam:UpdateLoginProfile"
+    ],
+    "target": "user",
+    "field": "update_login_profile",
+    "control": "CTL.IAM.ESCALATE.UPDATELOGINPROFILE.001"
+  },
+  {
+    "pathfinding_id": "iam-008",
+    "actions": [
+      "iam:AttachUserPolicy"
+    ],
+    "target": "own_user",
+    "field": "attach_user_policy_self",
+    "control": "CTL.IAM.ESCALATE.ATTACHUSERPOLICY.001",
+    "also": {
+      "control": "CTL.IAM.ESCALATE.ATTACHUSERPOLICY.NOCONDITION.001",
+      "fields": [
+        "has_policy_arn_condition"
+      ]
+    }
+  },
+  {
+    "pathfinding_id": "iam-010",
+    "actions": [
+      "iam:AttachGroupPolicy"
+    ],
+    "target": "own_group",
+    "field": "attach_group_policy",
+    "control": "CTL.IAM.ESCALATE.ATTACHGROUPPOLICY.001",
+    "also": {
+      "control": "CTL.IAM.ESCALATE.ATTACHGROUPPOLICY.NOCONDITION.001",
+      "fields": [
+        "has_policy_arn_condition"
+      ]
+    }
+  },
+  {
+    "pathfinding_id": "iam-009",
+    "actions": [
+      "iam:AttachRolePolicy"
+    ],
+    "target": "role",
+    "field": "attach_role_policy",
+    "control": "CTL.IAM.ESCALATE.ATTACHROLEPOLICY.001",
+    "also": {
+      "control": "CTL.IAM.ESCALATE.ATTACHROLEPOLICY.NOCONDITION.001",
+      "fields": [
+        "has_policy_arn_condition"
+      ]
+    }
+  },
+  {
+    "pathfinding_id": "iam-007",
+    "actions": [
+      "iam:PutUserPolicy"
+    ],
+    "target": "own_user",
+    "field": "put_user_policy_self",
+    "control": "CTL.IAM.ESCALATE.PUTUSERPOLICY.001",
+    "also": {
+      "control": "CTL.IAM.ESCALATE.PUTUSERPOLICY.NOCONDITION.001",
+      "field": "put_user_policy",
+      "target": "user",
+      "fields": []
+    }
+  },
+  {
+    "pathfinding_id": "iam-011",
+    "actions": [
+      "iam:PutGroupPolicy"
+    ],
+    "target": "own_group",
+    "field": "put_group_policy",
+    "control": "CTL.IAM.ESCALATE.PUTGROUPPOLICY.001",
+    "also": {
+      "control": "CTL.IAM.ESCALATE.PUTGROUPPOLICY.NOCONDITION.001",
+      "fields": [
+        "resource_scope"
+      ]
+    }
+  },
+  {
+    "pathfinding_id": "iam-005",
+    "actions": [
+      "iam:PutRolePolicy"
+    ],
+    "target": "role",
+    "field": "put_role_policy",
+    "control": "CTL.IAM.ESCALATE.PUTROLEPOLICY.001",
+    "also": {
+      "control": "CTL.IAM.ESCALATE.PUTROLEPOLICY.NOCONDITION.001",
+      "fields": []
+    }
+  },
+  {
+    "pathfinding_id": "iam-013",
+    "actions": [
+      "iam:AddUserToGroup"
+    ],
+    "target": "group",
+    "field": "add_user_to_group",
+    "control": "CTL.IAM.ESCALATE.ADDUSERTOGROUP.001"
+  },
+  {
+    "pathfinding_id": "iam-012",
+    "actions": [
+      "iam:UpdateAssumeRolePolicy"
+    ],
+    "target": "role",
+    "field": "update_trust_policy",
+    "control": "CTL.IAM.ESCALATE.UPDATETRUST.001"
+  },
+  {
+    "pathfinding_id": "ec2-001",
+    "actions": [
+      "iam:PassRole",
+      "ec2:RunInstances"
+    ],
+    "target": "service_role",
+    "service": "ec2.amazonaws.com",
+    "field": "passrole_runinstances",
+    "control": "CTL.IAM.ESCALATE.PASSROLE.RUNINSTANCES.001"
+  },
+  {
+    "pathfinding_id": "lambda-001",
+    "actions": [
+      "iam:PassRole",
+      "lambda:CreateFunction",
+      "lambda:InvokeFunction"
+    ],
+    "target": "service_role",
+    "service": "lambda.amazonaws.com",
+    "field": "passrole_createfunction",
+    "control": "CTL.IAM.ESCALATE.PASSROLE.CREATEFUNCTION.001"
+  },
+  {
+    "pathfinding_id": "lambda-002",
+    "actions": [
+      "iam:PassRole",
+      "lambda:CreateFunction",
+      "lambda:CreateEventSourceMapping"
+    ],
+    "target": "service_role",
+    "service": "lambda.amazonaws.com",
+    "field": "passrole_createfunction",
+    "control": "CTL.IAM.ESCALATE.PASSROLE.CREATEFUNCTION.001"
+  },
+  {
+    "pathfinding_id": "glue-001",
+    "actions": [
+      "iam:PassRole",
+      "glue:CreateDevEndpoint"
+    ],
+    "target": "service_role",
+    "service": "glue.amazonaws.com",
+    "field": "passrole_createdevendpoint",
+    "control": "CTL.IAM.ESCALATE.PASSROLE.CREATEDEVENDPOINT.001"
+  },
+  {
+    "pathfinding_id": "cloudformation-001",
+    "actions": [
+      "iam:PassRole",
+      "cloudformation:CreateStack"
+    ],
+    "target": "service_role",
+    "service": "cloudformation.amazonaws.com",
+    "field": "passrole_createstack",
+    "control": "CTL.IAM.ESCALATE.PASSROLE.CREATESTACK.001"
+  },
+  {
+    "pathfinding_id": "datapipeline-001",
+    "actions": [
+      "iam:PassRole",
+      "datapipeline:CreatePipeline",
+      "datapipeline:PutPipelineDefinition",
+      "datapipeline:ActivatePipeline"
+    ],
+    "target": "service_role",
+    "service": "datapipeline.amazonaws.com",
+    "field": "passrole_createpipeline",
+    "control": "CTL.IAM.ESCALATE.PASSROLE.CREATEPIPELINE.001"
+  },
+  {
+    "pathfinding_id": "codebuild-001",
+    "actions": [
+      "iam:PassRole",
+      "codebuild:CreateProject",
+      "codebuild:StartBuild"
+    ],
+    "target": "service_role",
+    "service": "codebuild.amazonaws.com",
+    "field": "startbuild_source_write",
+    "control": "CTL.IAM.ESCALATE.STARTBUILD.001"
+  },
+  {
+    "pathfinding_id": "sagemaker-001",
+    "actions": [
+      "iam:PassRole",
+      "sagemaker:CreateNotebookInstance"
+    ],
+    "target": "service_role",
+    "service": "sagemaker.amazonaws.com",
+    "field": "passrole_createnotebook",
+    "control": "CTL.IAM.ESCALATE.PASSROLE.CREATENOTEBOOK.001"
+  },
+  {
+    "pathfinding_id": "sagemaker-003",
+    "actions": [
+      "iam:PassRole",
+      "sagemaker:CreateProcessingJob"
+    ],
+    "target": "service_role",
+    "service": "sagemaker.amazonaws.com",
+    "field": "passrole_createprocessingjob",
+    "control": "CTL.IAM.ESCALATE.PASSROLE.CREATEPROCESSINGJOB.001"
+  },
+  {
+    "pathfinding_id": "sagemaker-002",
+    "actions": [
+      "iam:PassRole",
+      "sagemaker:CreateTrainingJob"
+    ],
+    "target": "service_role",
+    "service": "sagemaker.amazonaws.com",
+    "field": "passrole_createtrainingjob",
+    "control": "CTL.IAM.ESCALATE.PASSROLE.CREATETRAININGJOB.001"
+  },
+  {
+    "pathfinding_id": "lambda-003",
+    "actions": [
+      "lambda:UpdateFunctionCode"
+    ],
+    "target": "service_resource",
+    "resource_prefix": "arn:aws:lambda:",
+    "resource_kind": "Lambda functions",
+    "field": "editlambda",
+    "control": "CTL.IAM.ESCALATE.EDITLAMBDA.001"
+  },
+  {
+    "pathfinding_id": "glue-002",
+    "actions": [
+      "glue:UpdateDevEndpoint"
+    ],
+    "target": "service_resource",
+    "resource_prefix": "arn:aws:glue:",
+    "resource_kind": "Glue dev endpoints",
+    "field": "updatedevendpoint",
+    "control": "CTL.IAM.ESCALATE.UPDATEDEVENDPOINT.001"
+  },
+  {
+    "pathfinding_id": "cloudformation-002",
+    "actions": [
+      "cloudformation:UpdateStack"
+    ],
+    "target": "service_resource",
+    "resource_prefix": "arn:aws:cloudformation:",
+    "resource_kind": "CloudFormation stacks",
+    "field": "confused_cfn_update",
+    "control": "CTL.IAM.ESCALATE.CONFUSED.CFN.UPDATE.001"
+  },
+  {
+    "pathfinding_id": "ec2instanceconnect-003",
+    "actions": [
+      "ec2-instance-connect:SendSSHPublicKey",
+      "ec2:DescribeInstances"
+    ],
+    "target": "service_resource",
+    "resource_prefix": "arn:aws:ec2:",
+    "resource_kind": "EC2 instances",
+    "field": "send_ssh_public_key",
+    "control": "CTL.IAM.ESCALATE.SENDSSHPUBLICKEY.001"
+  },
+  {
+    "pathfinding_id": "sagemaker-004",
+    "actions": [
+      "sagemaker:CreatePresignedNotebookInstanceUrl"
+    ],
+    "target": "service_resource",
+    "resource_prefix": "arn:aws:sagemaker:",
+    "resource_kind": "SageMaker notebook instances",
+    "field": "sagemaker_presigned_url",
+    "control": "CTL.IAM.ESCALATE.SAGEMAKER.PRESIGNEDURL.001"
+  },
+  {
+    "pathfinding_id": "ssm-002",
+    "actions": [
+      "ssm:SendCommand"
+    ],
+    "target": "service_resource",
+    "resource_prefix": "arn:aws:ec2:",
+    "resource_kind": "EC2 instances (through SSM)",
+    "field": "passrole_sendcommand",
+    "control": "CTL.IAM.ESCALATE.PASSROLE.SENDCOMMAND.001"
+  },
+  {
+    "pathfinding_id": "ssm-001",
+    "actions": [
+      "ssm:StartSession"
+    ],
+    "target": "service_resource",
+    "resource_prefix": "arn:aws:ec2:",
+    "resource_kind": "EC2 instances (through SSM)",
+    "field": "ssm_startsession",
+    "control": "CTL.IAM.ESCALATE.STARTSESSION.001"
+  },
+  {
+    "pathfinding_id": "sts-001",
+    "actions": [
+      "sts:AssumeRole"
+    ],
+    "target": "trusting_role",
+    "field": "assume_role",
+    "control": "CTL.IAM.ESCALATE.ASSUMEROLE.001"
+  },
+  {
+    "pathfinding_id": "iam-015",
+    "actions": [
+      "iam:AttachUserPolicy",
+      "iam:CreateAccessKey"
+    ],
+    "target": "other_user",
+    "same_target": true,
+    "field": "attach_user_policy_access_key",
+    "control": "CTL.IAM.ESCALATE.ATTACHUSERPOLICY.ACCESSKEY.001"
+  },
+  {
+    "pathfinding_id": "iam-018",
+    "actions": [
+      "iam:PutUserPolicy",
+      "iam:CreateAccessKey"
+    ],
+    "target": "other_user",
+    "same_target": true,
+    "field": "put_user_policy_access_key",
+    "control": "CTL.IAM.ESCALATE.PUTUSERPOLICY.ACCESSKEY.001"
+  }
+]

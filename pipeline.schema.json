@@ -1,0 +1,831 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:privesc:schema:pipeline:v0.1",
+  "title": "privesc pipeline stage contracts",
+  "description": "Each stage validates its input before it works and its output before it returns. Capture: CaptureConfig in, CapturedIAM out. Transform: CapturedIAM in, IamSnapshot out (obs.v0.1 plus closed objects, known path names, real booleans, no nulls). A failure is reported as ContractError.",
+  "$defs": {
+    "CaptureConfig": {
+      "description": "Where capture reads from. Names files, never holds keys, so it is safe to log. The demo captures from the AWS Emulator only: an https endpoint on loopback, its credentials file and CA bundle.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "endpoint",
+        "credentials_file",
+        "ca_bundle",
+        "extension"
+      ],
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "pattern": "^https://(127\\.[0-9]+\\.[0-9]+\\.[0-9]+|localhost|\\[::1\\])(:[0-9]+)?/?$"
+        },
+        "credentials_file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ca_bundle": {
+          "type": "string",
+          "minLength": 1
+        },
+        "extension": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "CapturedIAM": {
+      "description": "snapshot.db as one document: each table's rows, a faithful copy of what AWS returned, nulls included. JSON-text columns appear as JSON values.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "iam_user",
+        "iam_role",
+        "iam_group",
+        "iam_policy",
+        "iam_policy_version",
+        "_snapshot_meta"
+      ],
+      "properties": {
+        "iam_user": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "arn",
+              "name",
+              "groups",
+              "inline_policies",
+              "attached_policy_arns",
+              "permissions_boundary_arn"
+            ],
+            "properties": {
+              "arn": {
+                "type": "string",
+                "pattern": "^arn:aws:iam::[0-9]{12}:user/.+$"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "groups": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "inline_policies": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "PolicyName",
+                        "PolicyDocument"
+                      ],
+                      "properties": {
+                        "PolicyName": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "PolicyDocument": {
+                          "anyOf": [
+                            {
+                              "type": "object"
+                            },
+                            {
+                              "type": "string",
+                              "pattern": "^%"
+                            }
+                          ],
+                          "description": "policy document: JSON object, or URL-encoded text as IAM APIs return it"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "attached_policy_arns": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^arn:aws:iam::([0-9]{12}|aws):policy/.+$"
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "permissions_boundary_arn": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "iam_role": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "arn",
+              "name",
+              "assume_role_policy",
+              "inline_policies",
+              "attached_policy_arns",
+              "permissions_boundary_arn"
+            ],
+            "properties": {
+              "arn": {
+                "type": "string",
+                "pattern": "^arn:aws:iam::[0-9]{12}:role/.+$"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "assume_role_policy": {
+                "anyOf": [
+                  {
+                    "anyOf": [
+                      {
+                        "type": "object"
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^%"
+                      }
+                    ],
+                    "description": "policy document: JSON object, or URL-encoded text as IAM APIs return it"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "inline_policies": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "PolicyName",
+                        "PolicyDocument"
+                      ],
+                      "properties": {
+                        "PolicyName": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "PolicyDocument": {
+                          "anyOf": [
+                            {
+                              "type": "object"
+                            },
+                            {
+                              "type": "string",
+                              "pattern": "^%"
+                            }
+                          ],
+                          "description": "policy document: JSON object, or URL-encoded text as IAM APIs return it"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "attached_policy_arns": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^arn:aws:iam::([0-9]{12}|aws):policy/.+$"
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "permissions_boundary_arn": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "iam_group": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "arn",
+              "name",
+              "inline_policies",
+              "attached_policy_arns"
+            ],
+            "properties": {
+              "arn": {
+                "type": "string",
+                "pattern": "^arn:aws:iam::[0-9]{12}:group/.+$"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "inline_policies": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "PolicyName",
+                        "PolicyDocument"
+                      ],
+                      "properties": {
+                        "PolicyName": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "PolicyDocument": {
+                          "anyOf": [
+                            {
+                              "type": "object"
+                            },
+                            {
+                              "type": "string",
+                              "pattern": "^%"
+                            }
+                          ],
+                          "description": "policy document: JSON object, or URL-encoded text as IAM APIs return it"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "attached_policy_arns": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^arn:aws:iam::([0-9]{12}|aws):policy/.+$"
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "iam_policy": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "arn",
+              "name",
+              "policy"
+            ],
+            "properties": {
+              "arn": {
+                "type": "string",
+                "pattern": "^arn:aws:iam::([0-9]{12}|aws):policy/.+$"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "policy": {
+                "anyOf": [
+                  {
+                    "anyOf": [
+                      {
+                        "type": "object"
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^%"
+                      }
+                    ],
+                    "description": "policy document: JSON object, or URL-encoded text as IAM APIs return it"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "_snapshot_meta": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "captured_at",
+              "account_id",
+              "plugin_version",
+              "schema_version"
+            ],
+            "properties": {
+              "captured_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "account_id": {
+                "type": "string",
+                "pattern": "^[0-9]{12}$"
+              },
+              "plugin_version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "schema_version": {
+                "const": 2
+              }
+            }
+          }
+        },
+        "iam_policy_version": {
+          "type": "array",
+          "description": "every version of each customer-managed policy, default included (GetAccountAuthorizationDetails)",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "policy_arn",
+              "version_id",
+              "is_default",
+              "document"
+            ],
+            "properties": {
+              "policy_arn": {
+                "type": "string",
+                "pattern": "^arn:aws:iam::[0-9]{12}:policy/.+$"
+              },
+              "version_id": {
+                "type": "string",
+                "pattern": "^v[0-9]+$"
+              },
+              "is_default": {
+                "enum": [
+                  0,
+                  1
+                ]
+              },
+              "document": {
+                "anyOf": [
+                  {
+                    "type": "object"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^%"
+                  }
+                ],
+                "description": "policy document: JSON object, or URL-encoded text as IAM APIs return it"
+              }
+            }
+          }
+        }
+      }
+    },
+    "Grant": {
+      "description": "Why an escalation field is open: the statement that allows the action and what it reaches.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "policy",
+        "statement",
+        "action"
+      ],
+      "properties": {
+        "policy": {
+          "type": "string",
+          "minLength": 1
+        },
+        "statement": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "latent": {
+          "type": "string",
+          "minLength": 1
+        },
+        "undecided_conditions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "EscalationField": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "present"
+      ],
+      "properties": {
+        "present": {
+          "type": "boolean"
+        },
+        "granted_by": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/Grant"
+          }
+        },
+        "has_policy_arn_condition": {
+          "type": "boolean"
+        },
+        "resource_scope": {
+          "enum": [
+            "self",
+            "belonging_group",
+            "any"
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "present": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "granted_by"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "granted_by"
+          ]
+        }
+      }
+    },
+    "IamSnapshot": {
+      "description": "What Transform promises: obs.v0.1 with closed objects, every path of the catalog on every asset, real booleans and no nulls. Every valid IamSnapshot is a valid obs.v0.1 Snapshot.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "source",
+        "generated_by",
+        "captured_at",
+        "assets"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "obs.v0.1"
+        },
+        "source": {
+          "const": "deployed"
+        },
+        "generated_by": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source_type",
+            "tool",
+            "provider"
+          ],
+          "properties": {
+            "source_type": {
+              "const": "steampipe.sqlite"
+            },
+            "tool": {
+              "const": "privesc-transform"
+            },
+            "provider": {
+              "const": "aws"
+            },
+            "tool_version": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "captured_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "assets": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "type",
+              "vendor",
+              "properties"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^arn:aws:iam::[0-9]{12}:(user|role)/.+$"
+              },
+              "type": {
+                "enum": [
+                  "aws_iam_user",
+                  "aws_iam_role"
+                ]
+              },
+              "vendor": {
+                "const": "aws"
+              },
+              "properties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "identity"
+                ],
+                "properties": {
+                  "identity": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "kind",
+                      "escalation",
+                      "policies"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "user",
+                          "role"
+                        ]
+                      },
+                      "policies": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "has_admin_access"
+                        ],
+                        "properties": {
+                          "has_admin_access": {
+                            "type": "boolean"
+                          }
+                        }
+                      },
+                      "escalation": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "add_user_to_group",
+                          "assume_role",
+                          "attach_group_policy",
+                          "attach_role_policy",
+                          "attach_user_policy_access_key",
+                          "attach_user_policy_self",
+                          "confused_cfn_update",
+                          "create_access_key",
+                          "create_login_profile",
+                          "create_policy_version",
+                          "editlambda",
+                          "passrole_createdevendpoint",
+                          "passrole_createfunction",
+                          "passrole_createnotebook",
+                          "passrole_createpipeline",
+                          "passrole_createprocessingjob",
+                          "passrole_createstack",
+                          "passrole_createtrainingjob",
+                          "passrole_runinstances",
+                          "passrole_sendcommand",
+                          "put_group_policy",
+                          "put_role_policy",
+                          "put_user_policy",
+                          "put_user_policy_access_key",
+                          "put_user_policy_self",
+                          "sagemaker_presigned_url",
+                          "send_ssh_public_key",
+                          "ssm_startsession",
+                          "startbuild_source_write",
+                          "update_login_profile",
+                          "update_trust_policy",
+                          "updatedevendpoint"
+                        ],
+                        "properties": {
+                          "add_user_to_group": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "assume_role": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "attach_group_policy": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "attach_role_policy": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "attach_user_policy_access_key": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "attach_user_policy_self": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "confused_cfn_update": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "create_access_key": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "create_login_profile": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "create_policy_version": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "editlambda": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "passrole_createdevendpoint": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "passrole_createfunction": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "passrole_createnotebook": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "passrole_createpipeline": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "passrole_createprocessingjob": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "passrole_createstack": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "passrole_createtrainingjob": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "passrole_runinstances": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "passrole_sendcommand": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "put_group_policy": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "put_role_policy": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "put_user_policy": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "put_user_policy_access_key": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "put_user_policy_self": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "sagemaker_presigned_url": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "send_ssh_public_key": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "ssm_startsession": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "startbuild_source_write": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "update_login_profile": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "update_trust_policy": {
+                            "$ref": "#/$defs/EscalationField"
+                          },
+                          "updatedevendpoint": {
+                            "$ref": "#/$defs/EscalationField"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "ContractError": {
+      "description": "A stage contract broken on one side. input: the producer upstream must fix it (exit 2). output: this stage must (exit 4). No partial result accompanies it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stage",
+        "side",
+        "contract",
+        "violations"
+      ],
+      "properties": {
+        "stage": {
+          "enum": [
+            "capture",
+            "transform",
+            "evaluate",
+            "render"
+          ]
+        },
+        "side": {
+          "enum": [
+            "input",
+            "output"
+          ]
+        },
+        "contract": {
+          "type": "string",
+          "minLength": 1
+        },
+        "violations": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "pointer",
+              "message"
+            ],
+            "properties": {
+              "pointer": {
+                "type": "string",
+                "description": "JSON Pointer to the bad value; empty when not tied to one value"
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,114 @@
+[
+  {
+    "field": "can_escalate_to_admin",
+    "reason": "a whole-chain verdict (CTL.IAM.ESCALATE.CHAIN.001), not a single path; the transform reports paths, not chains"
+  },
+  {
+    "field": "cognito_updateattr_unscoped",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "confused_lambda_invoke",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "create_instance_profile",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "create_service_linked_role",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "delete_boundary",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "ec2_createtags_sg",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "ec2_getpassworddata",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "ec2_modifyinstance",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "ecr_getauthtoken",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "ecs_executecommand",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "guardduty_create_investigation",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "kms_creategrant",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "kms_putkeypolicy",
+    "reason": "needs KMS key policies, which the IAM-only snapshot does not capture"
+  },
+  {
+    "field": "lambda_addlayer",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "lambda_addpermission",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "lambda_updateconfig",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "org_createaccount",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "passrole_autoscaling",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "passrole_createendpoint",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "passrole_createjob",
+    "reason": "Glue CreateJob with PassRole (glue-003): outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "passrole_runtask",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "passrole_submitjob",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "resync_mfa_device",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "s3_putbucketpolicy",
+    "reason": "needs S3 bucket policies, which the IAM-only snapshot does not capture"
+  },
+  {
+    "field": "sns_addpermission",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "sqs_addpermission",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  },
+  {
+    "field": "sso_oauth_create_token",
+    "reason": "outside the 30 Bishop Fox iam-vulnerable paths this transform covers; no catalog row in paths.json"
+  }
+]
