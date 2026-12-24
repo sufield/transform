@@ -1,0 +1,18 @@
+package iam
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+)
+
+// release is raised by hand when the transform's output changes for a
+// reason paths.json does not show (a rule in the code, the JSON layout).
+const release = "1"
+
+// Version names this build of the transform: the release, a "+", and the
+// first 12 hex digits of the SHA-256 of the embedded paths.json, so a
+// changed path table changes the version even if nobody raised release.
+var Version = func() string {
+	s := sha256.Sum256(pathsJSON)
+	return release + "+" + hex.EncodeToString(s[:])[:12]
+}()
