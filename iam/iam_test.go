@@ -1,4 +1,4 @@
-package transform
+package iam
 
 import (
 	"context"
@@ -56,7 +56,7 @@ func managed(t *testing.T, db *sql.DB, name, doc string) string {
 
 func run(t *testing.T, db *sql.DB) *Snapshot {
 	t.Helper()
-	s, err := IAM(context.Background(), db, Options{})
+	s, err := Transform(context.Background(), db, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestInlinePolicyJoinedInSQL(t *testing.T) {
 func TestMissingAttachedPolicyIsAnError(t *testing.T) {
 	db := newDB(t)
 	user(t, db, "u", acct+"policy/absent")
-	if _, err := IAM(context.Background(), db, Options{}); err == nil || !strings.Contains(err.Error(), "not in snapshot") {
+	if _, err := Transform(context.Background(), db, Options{}); err == nil || !strings.Contains(err.Error(), "not in snapshot") {
 		t.Fatalf("err = %v, want missing policy", err)
 	}
 }
@@ -139,7 +139,7 @@ func TestMissingAttachedPolicyIsAnError(t *testing.T) {
 func TestSchemaVersionChecked(t *testing.T) {
 	db := newDB(t)
 	exec(t, db, `UPDATE _snapshot_meta SET schema_version = 99`)
-	if _, err := IAM(context.Background(), db, Options{}); err == nil {
+	if _, err := Transform(context.Background(), db, Options{}); err == nil {
 		t.Fatal("want a schema version error")
 	}
 }
@@ -203,7 +203,7 @@ func TestGlob(t *testing.T) {
 // any other (collected_by included).
 func TestGeneratedByKeys(t *testing.T) {
 	db := newDB(t)
-	s, err := IAM(context.Background(), db, Options{ToolVersion: "1.2.3"})
+	s, err := Transform(context.Background(), db, Options{ToolVersion: "1.2.3"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
-package transform
+package iam
 
 import (
 	"context"
@@ -158,7 +158,7 @@ func TestBoundaryMissingFromSnapshotIsAnError(t *testing.T) {
 	db := newDB(t)
 	u := user(t, db, "u")
 	setBoundary(t, db, "iam_user", u, acct+"policy/absent")
-	if _, err := IAM(context.Background(), db, Options{}); err == nil {
+	if _, err := Transform(context.Background(), db, Options{}); err == nil {
 		t.Fatal("want an error: the boundary decides what is allowed")
 	}
 }

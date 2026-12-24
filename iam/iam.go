@@ -1,19 +1,19 @@
-package transform
+package iam
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/sufield/transform"
 )
 
-// Options tunes IAM. The zero value uses the embedded path catalog.
+// Options tunes Transform. The zero value uses the embedded path catalog.
 type Options struct {
 	Paths       []Path // nil: Paths()
 	ToolVersion string // the transform build, written as generated_by.tool_version; empty omits it
@@ -37,16 +37,9 @@ type Snapshot struct {
 	CapturedAt  string
 	AccountID   string
 	ToolVersion string
-	assets      []asset
+	assets      []transform.Asset
 	evidence    map[string]map[string][]Grant // asset ID -> field -> grants
 	admins      map[string]bool
-}
-
-type asset struct {
-	ID         string         `json:"id"`
-	Type       string         `json:"type"`
-	Vendor     string         `json:"vendor"`
-	Properties map[string]any `json:"properties"`
 }
 
 // principal is one user or role with everything SQL joined to it: the
@@ -127,8 +120,8 @@ func ownPolicies(p principal) []string {
 // latent capability: it applies to the first one created.
 var latentTypes = map[string]string{"user": "user", "other_user": "user", "role": "role", "group": "group", "service_role": "role"}
 
-// IAM reads the snapshot tables and decides each principal's escalation paths.
-func IAM(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) {
+// Transform reads the snapshot tables and decides each principal's escalation paths.
+func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) {
 	meta, err := CheckSchema(ctx, db)
 	if err != nil {
 		return nil, err
@@ -139,16 +132,16 @@ func IAM(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) {
 			return nil, fmt.Errorf("path catalog: %w", err)
 		}
 	}
-	var bad violations
-	principals, err := loadPrincipals(ctx, db, bad.add)
+	var bad transform.Violations
+	principals, err := loadPrincipals(ctx, db, bad.Add)
 	if err != nil {
 		return nil, err
 	}
-	acct, err := loadAccount(ctx, db, principals, bad.add)
+	acct, err := loadAccount(ctx, db, principals, bad.Add)
 	if err != nil {
 		return nil, err
 	}
-	if err := bad.input(); err != nil {
+	if err := bad.Err("input", inputContract); err != nil {
 		return nil, err // every bad row, not only the first
 	}
 	if acct.now, err = time.Parse(time.RFC3339, meta.CapturedAt); err != nil {
@@ -206,7 +199,7 @@ func IAM(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) {
 				}
 			}
 		}
-		snap.assets = append(snap.assets, asset{
+		snap.assets = append(snap.assets, transform.Asset{
 			ID: p.arn, Type: "aws_iam_" + p.kind, Vendor: "aws",
 			Properties: map[string]any{"identity": map[string]any{
 				"kind":       p.kind,
@@ -782,22 +775,9 @@ func query(ctx context.Context, db *sql.DB, q string, row func([]sql.NullString)
 
 // Reader returns the snapshot as obs.v0.1 JSON, for stave.Apply.
 func (s *Snapshot) Reader() (io.Reader, error) {
-	// Only the keys Stave's obs.v0.1 generated_by allows; it rejects any other.
-	gen := map[string]any{"source_type": "steampipe.sqlite", "tool": "privesc-transform", "provider": "aws"}
-	if s.ToolVersion != "" {
-		gen["tool_version"] = s.ToolVersion
-	}
-	b, err := json.Marshal(map[string]any{
-		"schema_version": "obs.v0.1",
-		"source":         "deployed",
-		"generated_by":   gen,
-		"captured_at":    s.CapturedAt,
-		"assets":         s.assets,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return bytes.NewReader(b), nil
+	return transform.Observation(s.CapturedAt, transform.GeneratedBy{
+		SourceType: "steampipe.sqlite", Tool: "privesc-transform", Provider: "aws", ToolVersion: s.ToolVersion,
+	}, s.assets)
 }
 
 // Evidence returns why field (e.g. "create_access_key") is open on asset.

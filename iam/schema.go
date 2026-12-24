@@ -1,8 +1,8 @@
-// Package transform turns an IAM snapshot in SQLite into an obs.v0.1
+// Package iam turns an IAM snapshot in SQLite into an obs.v0.1
 // observation and decides, for each principal, which escalation paths are
-// open. It uses only database/sql and the standard library: no network, no
-// Steampipe, no Stave, so it can be lifted out as a library unchanged.
-package transform
+// open. It uses only database/sql, the standard library and the shared
+// transform package: no network, no Steampipe, no Stave.
+package iam
 
 import (
 	"context"

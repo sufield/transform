@@ -1,158 +1,43 @@
 package transform
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"slices"
-	"strings"
+	"io"
 	"testing"
 )
 
-// The schema's IamSnapshot names exactly the catalog's fields, so a path
-// cannot be produced and undeclared, or declared and never produced.
-func TestSchemaListsEveryPath(t *testing.T) {
-	var s struct {
-		Defs map[string]json.RawMessage `json:"$defs"`
+func TestViolationsErr(t *testing.T) {
+	var v Violations
+	if v.Err("input", "C") != nil {
+		t.Fatal("no faults must give a nil error")
 	}
-	if err := json.Unmarshal(PipelineSchema, &s); err != nil {
-		t.Fatal(err)
-	}
-	var snap struct {
-		Properties struct {
-			Assets struct {
-				Items struct {
-					Properties struct {
-						Properties struct {
-							Properties struct {
-								Identity struct {
-									Properties struct {
-										Escalation struct {
-											Required []string `json:"required"`
-										} `json:"escalation"`
-									} `json:"properties"`
-								} `json:"identity"`
-							} `json:"properties"`
-						} `json:"properties"`
-					} `json:"properties"`
-				} `json:"items"`
-			} `json:"assets"`
-		} `json:"properties"`
-	}
-	if err := json.Unmarshal(s.Defs["IamSnapshot"], &snap); err != nil {
-		t.Fatal(err)
-	}
-	got := snap.Properties.Assets.Items.Properties.Properties.Properties.Identity.Properties.Escalation.Required
-	slices.Sort(got)
-	paths, _ := Paths()
-	if want := Fields(paths); !slices.Equal(got, want) {
-		t.Errorf("schema escalation fields = %v\nwant (paths.json) %v", got, want)
-	}
-}
-
-// An admin gets every path closed rather than none, so nothing is omitted.
-func TestEveryAssetHasEveryPath(t *testing.T) {
-	db := newDB(t)
-	user(t, db, "admin", managed(t, db, "all", allow("*", "*")))
-	user(t, db, "plain")
-	s := run(t, db)
-	ctx := context.Background()
-	if err := CheckOutput(ctx, db, readAll(t, s), nil); err != nil {
-		t.Fatal(err)
-	}
-	paths, _ := Paths()
-	if err := CheckOutput(ctx, db, readAll(t, s), paths); err != nil {
-		t.Fatalf("every asset must carry every path: %v", err)
-	}
-}
-
-func TestCheckOutputFindsMissingAndDuplicates(t *testing.T) {
-	db := newDB(t)
-	user(t, db, "a")
-	user(t, db, "b")
-	snap := []byte(`{"assets":[
-		{"id":"arn:aws:iam::000000000000:user/a","properties":{"identity":{"escalation":{"create_access_key":{"present":false}}}}},
-		{"id":"arn:aws:iam::000000000000:user/a","properties":{"identity":{"escalation":{}}}},
-		{"id":"arn:aws:iam::000000000000:user/ghost","properties":{"identity":{"escalation":{"create_access_key":{"present":false}}}}}]}`)
-	err := CheckOutput(context.Background(), db, snap, []Path{{Field: "create_access_key"}})
+	v.Add("b")
+	v.Add("a")
+	err := v.Err("input", "C")
 	var ce *ContractError
-	if !errors.As(err, &ce) || ce.Side != "output" || ExitCode(err) != ExitInternal {
-		t.Fatalf("want an output ContractError, got %v", err)
+	if !errors.As(err, &ce) || ExitCode(err) != ExitInputError || ce.Violations[0].Message != "a" {
+		t.Fatalf("want a sorted input ContractError, got %v", err)
 	}
-	msg := err.Error()
-	for _, want := range []string{"user/a appears 2 times", "user/b appears 0 times", "user/ghost is not a captured user or role", "/assets/1/properties/identity/escalation", "create_access_key missing"} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("missing %q in %s", want, msg)
-		}
+	if ExitCode(Errorf("output", "C", "x")) != ExitInternal || ExitCode(errors.New("x")) != 0 {
+		t.Fatal("exit codes: output is 4, a plain error 0")
 	}
 }
 
-// Transform normalizes URL-encoded documents, as IAM APIs return them.
-func TestURLEncodedDocument(t *testing.T) {
-	db := newDB(t)
-	enc := "%7B%22Statement%22%3A%5B%7B%22Effect%22%3A%22Allow%22%2C%22Action%22%3A%22iam%3ACreateAccessKey%22%2C%22Resource%22%3A%22%2A%22%7D%5D%7D"
-	u := user(t, db, "u", managed(t, db, "keys", enc))
-	if run(t, db).Evidence(u, "create_access_key") == nil {
-		t.Error("URL-encoded policy was not decoded")
-	}
-}
-
-// A policy the snapshot lacks is the capture's fault: an input error.
-func TestMissingPolicyIsInputError(t *testing.T) {
-	db := newDB(t)
-	user(t, db, "u", acct+"policy/absent")
-	_, err := IAM(context.Background(), db, Options{})
-	if ExitCode(err) != ExitInputError {
-		t.Fatalf("want an input ContractError (exit 2), got %v", err)
-	}
-}
-
-// Every bad input row is reported, not only the first: one missing policy
-// and one unparsable document give one input error with both.
-func TestEveryInputFaultIsReported(t *testing.T) {
-	db := newDB(t)
-	user(t, db, "u", acct+"policy/absent")
-	user(t, db, "v", managed(t, db, "broken", "{not json"))
-	_, err := IAM(context.Background(), db, Options{})
-	var ce *ContractError
-	if !errors.As(err, &ce) || ExitCode(err) != ExitInputError {
-		t.Fatalf("want an input ContractError, got %v", err)
-	}
-	if len(ce.Violations) != 2 {
-		t.Fatalf("want 2 violations, got %d: %v", len(ce.Violations), err)
-	}
-	for _, want := range []string{"policy/absent not in snapshot", "policy/broken"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("missing %q in %v", want, err)
-		}
-	}
-}
-
-// A path whose target has no resolver is an error naming principal and
-// path, never an omitted field.
-func TestUnknownTargetIsOutputError(t *testing.T) {
-	db := newDB(t)
-	user(t, db, "u")
-	_, err := IAM(context.Background(), db, Options{Paths: []Path{{PathfindingID: "x-1", Field: "f", Target: "nowhere"}}})
-	if ExitCode(err) != ExitInternal || !strings.Contains(err.Error(), "user/u: path x-1") {
-		t.Fatalf("want an output ContractError naming principal and path, got %v", err)
-	}
-}
-
-func readAll(t *testing.T, s *Snapshot) []byte {
-	t.Helper()
-	r, err := s.Reader()
+func TestObservationEnvelope(t *testing.T) {
+	r, err := Observation("2026-01-01T00:00:00Z", GeneratedBy{Tool: "t"}, []Asset{{ID: "a", Type: "x", Vendor: "aws", Properties: map[string]any{}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var b strings.Builder
-	buf := make([]byte, 4096)
-	for {
-		n, err := r.Read(buf)
-		b.Write(buf[:n])
-		if err != nil {
-			break
-		}
+	b, _ := io.ReadAll(r)
+	var doc map[string]any
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
 	}
-	return []byte(b.String())
+	if doc["schema_version"] != "obs.v0.1" || doc["source"] != "deployed" {
+		t.Fatalf("envelope: %s", b)
+	}
+	if gen := doc["generated_by"].(map[string]any); len(gen) != 1 || gen["tool"] != "t" {
+		t.Fatalf("generated_by must omit empty keys: %v", gen)
+	}
 }

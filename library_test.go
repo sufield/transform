@@ -7,15 +7,16 @@ import (
 	"testing"
 )
 
-// The library imports only the standard library: no Stave, no cgo driver,
-// nothing from the demo app. Its tests may use the pure-Go SQLite driver.
+// Every package of the library (root and each service, ./...) imports only
+// the standard library and this module: no Stave, no cgo driver, nothing
+// from the demo app. Its tests may use the pure-Go SQLite driver.
 func TestImportsOnlyStdlib(t *testing.T) {
-	out, err := osexec.Command("go", "list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", ".").CombinedOutput()
+	out, err := osexec.Command("go", "list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", "./...").CombinedOutput()
 	if err != nil {
 		t.Fatalf("go list: %v\n%s", err, out)
 	}
 	for _, p := range strings.Fields(string(out)) {
-		if p != "github.com/sufield/transform" {
+		if p != "github.com/sufield/transform" && !strings.HasPrefix(p, "github.com/sufield/transform/") {
 			t.Errorf("library depends on %s", p)
 		}
 	}
