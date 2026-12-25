@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -21,6 +22,8 @@ const (
 	codeStatementNoResource  = "E_STATEMENT_NO_RESOURCE"
 	codeStatementNoPrincipal = "E_STATEMENT_NO_PRINCIPAL"
 	codeDefaultMissing       = "E_DEFAULT_VERSION_MISSING"
+	codeGroupNotInInput      = "E_GROUP_NOT_IN_INPUT"
+	codeListMayBeCut         = "E_LIST_MAY_BE_CUT"
 )
 
 // The IAM stage contracts, as named in transform.PipelineSchema.
@@ -109,10 +112,130 @@ SELECT arn, n FROM (SELECT w.arn, (SELECT count(*) FROM got WHERE got.arn = w.ar
 UNION ALL
 SELECT DISTINCT arn, -1 FROM got WHERE arn NOT IN (SELECT arn FROM want)`
 
+// applyingPoliciesSQL lists, for each principal, every policy document that
+// applies to it and the output list it belongs in. It is written apart from
+// policiesSQL (iam.go) so that a policy lost there is found here.
+const applyingPoliciesSQL = `
+WITH holder(principal, grp, inline, attached) AS (
+  SELECT arn, '', inline_policies, attached_policy_arns FROM iam_user
+  UNION ALL SELECT arn, '', inline_policies, attached_policy_arns FROM iam_role
+  UNION ALL SELECT u.arn, gr.arn, gr.inline_policies, gr.attached_policy_arns
+    FROM iam_group gr, iam_user u
+   WHERE gr.arn IN (SELECT json_extract(value, '$.Arn') FROM json_each(u.groups)))
+SELECT principal, CASE grp WHEN '' THEN 'inline_policies' ELSE 'group_policies' END, grp,
+       json_extract(value, '$.PolicyName'), json_extract(value, '$.PolicyDocument')
+  FROM holder, json_each(inline) WHERE type = 'object'
+UNION ALL
+SELECT principal, CASE grp WHEN '' THEN 'attached_policies' ELSE 'group_policies' END, grp,
+       CASE grp WHEN '' THEN pol.arn ELSE pol.name END, pol.policy
+  FROM holder, json_each(attached) a JOIN iam_policy pol ON pol.arn = a.value`
+
+// canonicalStatement is a statement's JSON with one spelling: its known
+// fields, list fields as lists, Effect as Allow or Deny. It reads plain maps,
+// not the statement type, so a field the type loses still counts.
+func canonicalStatement(raw any) string {
+	in, _ := raw.(map[string]any)
+	out := map[string]any{}
+	for key, v := range in {
+		for _, known := range []string{"Sid", "Effect", "Action", "NotAction", "Resource", "NotResource", "Condition"} {
+			if !strings.EqualFold(key, known) {
+				continue
+			}
+			s, isString := v.(string)
+			switch {
+			case v == nil || v == "":
+				continue
+			case known == "Effect" && strings.EqualFold(s, "Allow"):
+				v = "Allow"
+			case known == "Effect" && strings.EqualFold(s, "Deny"):
+				v = "Deny"
+			case known != "Effect" && known != "Sid" && isString:
+				v = []any{s}
+			}
+			if l, ok := v.([]any); ok && len(l) == 0 {
+				continue
+			}
+			if m, ok := v.(map[string]any); ok && len(m) == 0 {
+				continue
+			}
+			out[known] = v
+		}
+	}
+	b, _ := json.Marshal(out) // maps of decoded JSON do not fail
+	return string(b)
+}
+
+// policiesOut is identity.policies in an IamSnapshot.
+type policiesOut struct {
+	Attached []policyOut `json:"attached_policies"`
+	Inline   []policyOut `json:"inline_policies"`
+	Group    []policyOut `json:"group_policies"`
+}
+
+type policyOut struct {
+	ARN        string `json:"arn"`
+	Name       string `json:"name"`
+	Group      string `json:"group"`
+	Statements []any  `json:"statements"`
+}
+
+// checkStatementCounts compares, per principal, list and policy, how often
+// each input statement applies with how often the output carries it.
+func checkStatementCounts(ctx context.Context, db *sql.DB, got map[string]policiesOut, v *transform.Violations) error {
+	diff := map[string][2]int{} // "principal list policy statement" -> want, got
+	count := func(side int, principal, list, group, id string, stmt any) {
+		k := strings.TrimSpace(principal+" "+list+" "+group) + " " + id + " statement " + canonicalStatement(stmt)
+		n := diff[k]
+		n[side]++
+		diff[k] = n
+	}
+	err := query(ctx, db, applyingPoliciesSQL, func(c []sql.NullString) error {
+		text := c[4].String
+		if strings.HasPrefix(strings.TrimSpace(text), "%") {
+			dec, err := url.QueryUnescape(text)
+			if err != nil {
+				return err
+			}
+			text = dec
+		}
+		var doc struct{ Statement any }
+		if err := json.Unmarshal([]byte(text), &doc); err != nil {
+			return err
+		}
+		stmts, isList := doc.Statement.([]any)
+		if !isList && doc.Statement != nil {
+			stmts = []any{doc.Statement}
+		}
+		for _, s := range stmts {
+			count(0, c[0].String, c[1].String, c[2].String, c[3].String, s)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for principal, p := range got {
+		for list, pols := range map[string][]policyOut{"attached_policies": p.Attached, "inline_policies": p.Inline, "group_policies": p.Group} {
+			for _, pol := range pols {
+				for _, s := range pol.Statements {
+					count(1, principal, list, pol.Group, pol.ARN+pol.Name, s)
+				}
+			}
+		}
+	}
+	for k, n := range diff {
+		if n[0] != n[1] {
+			*v = append(*v, transform.Violation{Message: fmt.Sprintf("%s appears %d times, want %d", k, n[1], n[0])})
+		}
+	}
+	return nil
+}
+
 // CheckOutput runs the checks a schema cannot express on an IamSnapshot
 // made from db: every captured user and role appears exactly once (compared
-// in SQL), and every asset has every path field of the catalog. It returns
-// an output ContractError naming each fault.
+// in SQL), every asset has every path field of the catalog, and every policy
+// statement appears exactly as many times as it applies. It returns an
+// output ContractError naming each fault.
 func CheckOutput(ctx context.Context, db *sql.DB, snapshot []byte, paths []Path) error {
 	var out struct {
 		Assets []struct {
@@ -120,6 +243,7 @@ func CheckOutput(ctx context.Context, db *sql.DB, snapshot []byte, paths []Path)
 			Properties struct {
 				Identity struct {
 					Escalation map[string]json.RawMessage `json:"escalation"`
+					Policies   policiesOut                `json:"policies"`
 				} `json:"identity"`
 			} `json:"properties"`
 		} `json:"assets"`
@@ -128,7 +252,9 @@ func CheckOutput(ctx context.Context, db *sql.DB, snapshot []byte, paths []Path)
 		return outputError("IamSnapshot: %v", err)
 	}
 	var v transform.Violations
+	policies := map[string]policiesOut{}
 	for i, a := range out.Assets {
+		policies[a.ID] = a.Properties.Identity.Policies
 		for _, f := range Fields(paths) {
 			if _, ok := a.Properties.Identity.Escalation[f]; !ok {
 				v = append(v, transform.Violation{Pointer: fmt.Sprintf("/assets/%d/properties/identity/escalation", i), Message: a.ID + ": path " + f + " missing"})
@@ -153,6 +279,9 @@ func CheckOutput(ctx context.Context, db *sql.DB, snapshot []byte, paths []Path)
 		}
 	}
 	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := checkStatementCounts(ctx, db, policies, &v); err != nil {
 		return err
 	}
 	return v.Err("output", outputContract)

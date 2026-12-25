@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -204,7 +205,7 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 			Properties: map[string]any{"identity": map[string]any{
 				"kind":       p.kind,
 				"escalation": esc,
-				"policies":   map[string]any{"has_admin_access": admin},
+				"policies":   policyLists(p, admin),
 			}},
 		})
 	}
@@ -545,28 +546,48 @@ SELECT arn, name, 'role' FROM iam_role
 ORDER BY 1`
 
 const policiesSQL = `
-SELECT p.arn, 'inline:' || p.arn || ':' || json_extract(i.value, '$.PolicyName'), json_extract(i.value, '$.PolicyDocument')
+SELECT p.arn, 'inline:' || p.arn || ':' || json_extract(i.value, '$.PolicyName'), json_extract(i.value, '$.PolicyDocument'), json_extract(i.value, '$.PolicyName'), 'inline_policies', ''
   FROM iam_user p, json_each(p.inline_policies) i WHERE i.type = 'object'
 UNION ALL
-SELECT p.arn, a.value, pol.policy
+SELECT p.arn, a.value, pol.policy, a.value, 'attached_policies', ''
   FROM iam_user p, json_each(p.attached_policy_arns) a LEFT JOIN iam_policy pol ON pol.arn = a.value WHERE a.type = 'text'
 UNION ALL
-SELECT p.arn, 'inline:' || p.arn || ':' || json_extract(i.value, '$.PolicyName'), json_extract(i.value, '$.PolicyDocument')
+SELECT p.arn, 'inline:' || p.arn || ':' || json_extract(i.value, '$.PolicyName'), json_extract(i.value, '$.PolicyDocument'), json_extract(i.value, '$.PolicyName'), 'inline_policies', ''
   FROM iam_role p, json_each(p.inline_policies) i WHERE i.type = 'object'
 UNION ALL
-SELECT p.arn, a.value, pol.policy
+SELECT p.arn, a.value, pol.policy, a.value, 'attached_policies', ''
   FROM iam_role p, json_each(p.attached_policy_arns) a LEFT JOIN iam_policy pol ON pol.arn = a.value WHERE a.type = 'text'
 UNION ALL
-SELECT u.arn, 'inline:' || gr.arn || ':' || json_extract(i.value, '$.PolicyName'), json_extract(i.value, '$.PolicyDocument')
+SELECT u.arn, 'inline:' || gr.arn || ':' || json_extract(i.value, '$.PolicyName'), json_extract(i.value, '$.PolicyDocument'), json_extract(i.value, '$.PolicyName'), 'group_policies', gr.arn
   FROM iam_user u, json_each(u.groups) g
   JOIN iam_group gr ON gr.arn = json_extract(g.value, '$.Arn'), json_each(gr.inline_policies) i
  WHERE g.type = 'object' AND i.type = 'object'
 UNION ALL
-SELECT u.arn, a.value, pol.policy
+SELECT u.arn, a.value, pol.policy, pol.name, 'group_policies', gr.arn
   FROM iam_user u, json_each(u.groups) g
   JOIN iam_group gr ON gr.arn = json_extract(g.value, '$.Arn'), json_each(gr.attached_policy_arns) a
   LEFT JOIN iam_policy pol ON pol.arn = a.value
  WHERE g.type = 'object' AND a.type = 'text'`
+
+// missingGroupsSQL lists memberships of a group the snapshot lacks: the
+// joins above would drop its policies without a word.
+const missingGroupsSQL = `
+SELECT u.arn, json_extract(g.value, '$.Arn') AS grp
+  FROM iam_user u, json_each(u.groups) g
+ WHERE g.type = 'object' AND NOT EXISTS (SELECT 1 FROM iam_group gr WHERE gr.arn = json_extract(g.value, '$.Arn'))
+ ORDER BY 1, 2`
+
+// maxOnePage is IAM's default page size. Steampipe reads only the first
+// page of the lists in cutListsSQL, so one this long may have been cut.
+const maxOnePage = 100
+
+const cutListsSQL = `
+SELECT arn, 'groups', json_array_length(groups) FROM iam_user
+UNION ALL SELECT arn, 'inline_policies', json_array_length(inline_policies) FROM iam_user
+UNION ALL SELECT arn, 'inline_policies', json_array_length(inline_policies) FROM iam_group
+UNION ALL SELECT arn, 'attached_policy_arns', json_array_length(attached_policy_arns) FROM iam_user
+UNION ALL SELECT arn, 'attached_policy_arns', json_array_length(attached_policy_arns) FROM iam_group
+ ORDER BY 1, 2`
 
 // boundarySQL joins each principal to its permissions boundary document.
 const boundarySQL = `
@@ -639,7 +660,23 @@ func loadPrincipals(ctx context.Context, db *sql.DB, fail func(code, format stri
 		}
 		checkStatements(d, false, owner+" policy "+source, fail)
 		p := &out[index[owner]]
-		p.policies = append(p.policies, policy{Source: source, Doc: d})
+		p.policies = append(p.policies, policy{Source: source, Doc: d, id: cols[3].String, list: cols[4].String, group: cols[5].String})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	err = query(ctx, db, missingGroupsSQL, func(c []sql.NullString) error {
+		fail(codeGroupNotInInput, "%s: group %s not in snapshot", c[0].String, c[1].String)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	err = query(ctx, db, cutListsSQL, func(c []sql.NullString) error {
+		if n, _ := strconv.Atoi(c[2].String); n >= maxOnePage { // NULL: none
+			fail(codeListMayBeCut, "%s %s has %d entries: capture reads only the first page of %d, so the list may be cut", c[0].String, c[1].String, n, maxOnePage)
+		}
 		return nil
 	})
 	if err != nil {
