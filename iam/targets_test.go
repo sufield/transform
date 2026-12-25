@@ -154,22 +154,23 @@ func TestNotResource(t *testing.T) {
 	pol := managed(t, db, "p", `{"Statement":[{"Effect":"Allow","Action":"iam:CreateAccessKey","NotResource":"`+acct+`user/admin"}]}`)
 	u := user(t, db, "u", pol)
 	user(t, db, "admin")
-	if got := targets(t, run(t, db), u, "create_access_key"); !slices.Equal(got, []string{u}) {
-		t.Errorf("targets = %v, want all users but admin", got)
+	bob := user(t, db, "bob")
+	if got := targets(t, run(t, db), u, "create_access_key"); !slices.Equal(got, []string{bob}) {
+		t.Errorf("targets = %v, want all users but admin and the caller", got)
 	}
 }
 
 func TestUsernameVariable(t *testing.T) {
 	db := newDB(t)
-	pol := managed(t, db, "self", allow("iam:CreateAccessKey", acct+"user/${aws:username}"))
+	pol := managed(t, db, "self", allow("iam:PutUserPolicy", acct+"user/${aws:username}"))
 	u := user(t, db, "u", pol)
 	user(t, db, "other")
 	r := role(t, db, "r", pol)
 	s := run(t, db)
-	if got := targets(t, s, u, "create_access_key"); !slices.Equal(got, []string{u}) {
+	if got := targets(t, s, u, "put_user_policy"); !slices.Equal(got, []string{u}) {
 		t.Errorf("user targets = %v, want only itself", got)
 	}
-	if s.Evidence(r, "create_access_key") != nil {
+	if s.Evidence(r, "put_user_policy") != nil {
 		t.Error("${aws:username} matches nothing for a role")
 	}
 }
@@ -215,5 +216,22 @@ func TestLatentWhenNoGroupExists(t *testing.T) {
 	}
 	if s.Evidence(v, "add_user_to_group") != nil {
 		t.Error("a grant naming one absent group is not a capability over any group")
+	}
+}
+
+// Rotating your own key or console password is not escalation: the paths
+// on another user's credentials must not fire on a self-only grant.
+func TestOwnCredentialsAreNotEscalation(t *testing.T) {
+	for action, field := range map[string]string{
+		"iam:CreateAccessKey":    "create_access_key",
+		"iam:CreateLoginProfile": "create_login_profile",
+		"iam:UpdateLoginProfile": "update_login_profile",
+	} {
+		db := newDB(t)
+		u := user(t, db, "alice", managed(t, db, "self", allow(action, acct+"user/${aws:username}")))
+		user(t, db, "admin")
+		if g := run(t, db).Evidence(u, field); g != nil {
+			t.Errorf("%s on own user: grants = %+v, want none", action, g)
+		}
 	}
 }

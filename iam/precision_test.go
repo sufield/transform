@@ -37,8 +37,9 @@ func TestDenyNarrowsTargets(t *testing.T) {
 		{"Effect":"Allow","Action":"iam:CreateAccessKey","Resource":"*"},
 		{"Effect":"Deny","Action":"iam:CreateAccessKey","Resource":"`+admin+`"}]}`))
 	user(t, db, "admin")
-	if got := targets(t, run(t, db), u, "create_access_key"); !slices.Equal(got, []string{u}) {
-		t.Errorf("targets = %v, want all but admin", got)
+	bob := user(t, db, "bob")
+	if got := targets(t, run(t, db), u, "create_access_key"); !slices.Equal(got, []string{bob}) {
+		t.Errorf("targets = %v, want all but admin and the caller", got)
 	}
 }
 

@@ -4,7 +4,7 @@
     "actions": [
       "iam:CreateAccessKey"
     ],
-    "target": "user",
+    "target": "other_user",
     "field": "create_access_key",
     "control": "CTL.IAM.ESCALATE.CREATEACCESSKEY.001"
   },
@@ -31,7 +31,7 @@
     "actions": [
       "iam:CreateLoginProfile"
     ],
-    "target": "user",
+    "target": "other_user",
     "field": "create_login_profile",
     "control": "CTL.IAM.ESCALATE.CREATELOGINPROFILE.001"
   },
@@ -40,7 +40,7 @@
     "actions": [
       "iam:UpdateLoginProfile"
     ],
-    "target": "user",
+    "target": "other_user",
     "field": "update_login_profile",
     "control": "CTL.IAM.ESCALATE.UPDATELOGINPROFILE.001"
   },

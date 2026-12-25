@@ -77,8 +77,8 @@ func TestCreateAccessKeyOpenOnStarResource(t *testing.T) {
 	if g[0].Policy != pol || g[0].Statement != "#0" || g[0].Action != "iam:CreateAccessKey" {
 		t.Errorf("grant = %+v", g[0])
 	}
-	if !slices.Equal(g[0].Targets, []string{attacker, other}) {
-		t.Errorf("targets = %v, want both users", g[0].Targets)
+	if !slices.Equal(g[0].Targets, []string{other}) {
+		t.Errorf("targets = %v, want the other user only", g[0].Targets)
 	}
 	if s.Evidence(other, "create_access_key") != nil {
 		t.Error("user without the permission is open")
