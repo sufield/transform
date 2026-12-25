@@ -168,6 +168,13 @@ func TestCutListsAndMissingGroupAreInputErrors(t *testing.T) {
 		exec(t, db, `INSERT INTO iam_user (arn, name, groups) VALUES (?, 'g', ?)`, acct+"user/g", list(n, `{"Arn":"`+acct+`group/g%d"}`))
 		exec(t, db, `INSERT INTO iam_user (arn, name, inline_policies) VALUES (?, 'i', ?)`, acct+"user/i", list(n, inline))
 		exec(t, db, `INSERT INTO iam_role (arn, name, inline_policies) VALUES (?, 'r', ?)`, acct+"role/r", list(n, inline)) // every page is read
+		for i := range n {
+			exec(t, db, `INSERT INTO iam_policy (arn, name, policy) VALUES (?, ?, '{"Statement":[]}')`, fmt.Sprintf("%spolicy/p%d", acct, i), fmt.Sprintf("p%d", i))
+		}
+		attached := list(n, `"`+acct+`policy/p%d"`)
+		exec(t, db, `INSERT INTO iam_group (arn, name, attached_policy_arns) VALUES (?, 'att', ?)`, acct+"group/att", attached)
+		exec(t, db, `INSERT INTO iam_user (arn, name, attached_policy_arns) VALUES (?, 'a', ?)`, acct+"user/a", attached)
+		exec(t, db, `INSERT INTO iam_role (arn, name, attached_policy_arns) VALUES (?, 'ra', ?)`, acct+"role/ra", attached) // every page is read
 		_, err := Transform(context.Background(), db, Options{})
 		if n == 99 {
 			if err != nil {
@@ -176,10 +183,10 @@ func TestCutListsAndMissingGroupAreInputErrors(t *testing.T) {
 			continue
 		}
 		var ce *transform.ContractError
-		if !errors.As(err, &ce) || ce.Side != "input" || len(ce.Violations) != 3 {
-			t.Fatalf("100 entries: want an input error with 3 violations, got %v", err)
+		if !errors.As(err, &ce) || ce.Side != "input" || len(ce.Violations) != 5 {
+			t.Fatalf("100 entries: want an input error with 5 violations, got %v", err)
 		}
-		for i, want := range []string{"group/big inline_policies", "user/g groups", "user/i inline_policies"} {
+		for i, want := range []string{"group/att attached_policy_arns", "group/big inline_policies", "user/a attached_policy_arns", "user/g groups", "user/i inline_policies"} {
 			if v := ce.Violations[i]; v.Code != codeListMayBeCut || !strings.Contains(v.Message, want) {
 				t.Errorf("violation %d = %+v, want %s", i, v, want)
 			}

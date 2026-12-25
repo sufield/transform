@@ -42,8 +42,8 @@ admins := snap.Admins()                            // already admin, not escalat
   list means none, never "not collected": capture must fail on a refused
   call, as the privesc app's does. `CheckOutput` counts every statement.
 - Steampipe reads only the first page of some lists, so 100 or more groups
-  or inline policies on a user, or inline policies on a group, is an input
-  error, and so is a user's group that the snapshot lacks.
+  on a user, or inline or attached policies on a user or a group, is an
+  input error, and so is a user's group that the snapshot lacks.
 - `Options.ToolVersion` is written as `generated_by.tool_version`.
   `transform.GeneratedBy` has only the keys Stave's obs.v0.1 schema allows.
 - `iam/paths.json` (embedded): one row per path, from pathfinding.cloud.

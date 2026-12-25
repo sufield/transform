@@ -585,6 +585,8 @@ const cutListsSQL = `
 SELECT arn, 'groups', json_array_length(groups) FROM iam_user
 UNION ALL SELECT arn, 'inline_policies', json_array_length(inline_policies) FROM iam_user
 UNION ALL SELECT arn, 'inline_policies', json_array_length(inline_policies) FROM iam_group
+UNION ALL SELECT arn, 'attached_policy_arns', json_array_length(attached_policy_arns) FROM iam_user
+UNION ALL SELECT arn, 'attached_policy_arns', json_array_length(attached_policy_arns) FROM iam_group
  ORDER BY 1, 2`
 
 // boundarySQL joins each principal to its permissions boundary document.
