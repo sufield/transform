@@ -387,6 +387,22 @@
               },
               "schema_version": {
                 "const": 2
+              },
+              "source": {
+                "enum": [
+                  "steampipe",
+                  "gaad",
+                  null
+                ],
+                "description": "how the snapshot was made; absent or null: treated as steampipe"
+              },
+              "complete": {
+                "enum": [
+                  0,
+                  1,
+                  null
+                ],
+                "description": "1 once capture read every page and every check passed; gaad snapshots must have it"
               }
             }
           }
@@ -722,7 +738,10 @@
           ],
           "properties": {
             "source_type": {
-              "const": "steampipe.sqlite"
+              "enum": [
+                "steampipe.sqlite",
+                "gaad.sqlite"
+              ]
             },
             "tool": {
               "const": "privesc-transform"

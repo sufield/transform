@@ -33,6 +33,11 @@ admins := snap.Admins()                            // already admin, not escalat
 
 - `iam/schema.go`: the tables (schema version 2, with `iam_policy_version`)
   and `_snapshot_meta`, checked by `CheckSchema`.
+- `_snapshot_meta.source` says how the snapshot was made, `steampipe` or
+  `gaad` (GetAccountAuthorizationDetails, every page), and is written as
+  `generated_by.source_type` (`steampipe.sqlite`, `gaad.sqlite`). A database
+  that does not say is treated as `steampipe`; any other value is an input
+  error, and so is a `gaad` database without `complete = 1`.
 - Data is combined only in SQL (`iam/iam.go`: `policiesSQL`, `boundarySQL`,
   `ownPoliciesSQL`; `iam/contract.go`: `principalCountsSQL`). Go reads one
   row set per question and evaluates policy logic; it never joins tables.
@@ -43,7 +48,8 @@ admins := snap.Admins()                            // already admin, not escalat
   call, as the privesc app's does. `CheckOutput` counts every statement.
 - Steampipe reads only the first page of some lists, so 100 or more groups
   on a user, or inline or attached policies on a user or a group, is an
-  input error, and so is a user's group that the snapshot lacks.
+  input error, unless the source is `gaad`. A user's group that the
+  snapshot lacks is always one.
 - `Options.ToolVersion` is written as `generated_by.tool_version`.
   `transform.GeneratedBy` has only the keys Stave's obs.v0.1 schema allows.
 - `iam/paths.json` (embedded): one row per path, from pathfinding.cloud.

@@ -27,10 +27,22 @@ var Tables = map[string][]string{
 	"_snapshot_meta":     {"captured_at", "account_id", "plugin_version", "schema_version"},
 }
 
+// metaOptional are _snapshot_meta columns that databases captured before
+// they existed lack: how the snapshot was made, and 1 once capture proved
+// that it read everything.
+var metaOptional = []string{"source", "complete"}
+
+// Sources a snapshot may state. One that states none (no column, or null)
+// is treated as SourceSteampipe.
+const (
+	SourceSteampipe = "steampipe" // some lists may stop at their first page
+	SourceGAAD      = "gaad"      // GetAccountAuthorizationDetails, every page
+)
+
 // MetaDDL creates the _snapshot_meta table in the given schema ("main" or an
 // attached database name).
 func MetaDDL(schema string) string {
-	return "CREATE TABLE " + schema + "._snapshot_meta (captured_at TEXT, account_id TEXT, plugin_version TEXT, schema_version INTEGER)"
+	return "CREATE TABLE " + schema + "._snapshot_meta (captured_at TEXT, account_id TEXT, plugin_version TEXT, schema_version INTEGER, source TEXT, complete INTEGER)"
 }
 
 // Meta is the snapshot's single _snapshot_meta row.
@@ -39,27 +51,27 @@ type Meta struct {
 	AccountID     string
 	PluginVersion string
 	SchemaVersion int
+	Source        string // SourceSteampipe or SourceGAAD
 }
 
-// CheckSchema verifies every table and column in Tables exists and the
-// snapshot was written for SchemaVersion, and returns its metadata.
+// columns returns the names of table's columns, none if it does not exist.
+func columns(ctx context.Context, db *sql.DB, table string) (map[string]bool, error) {
+	have := map[string]bool{}
+	err := query(ctx, db, `SELECT name FROM pragma_table_info('`+table+`')`, func(c []sql.NullString) error {
+		have[c[0].String] = true
+		return nil
+	})
+	return have, err
+}
+
+// CheckSchema verifies every table and column in Tables exists, the
+// snapshot was written for SchemaVersion, its source is known and a gaad
+// capture is marked complete, and returns its metadata.
 func CheckSchema(ctx context.Context, db *sql.DB) (Meta, error) {
+	optional := map[string]string{} // metaOptional column to the SQL that reads it
 	for table, cols := range Tables {
-		have := map[string]bool{}
-		rows, err := db.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, table)
+		have, err := columns(ctx, db, table)
 		if err != nil {
-			return Meta{}, err
-		}
-		for rows.Next() {
-			var c string
-			if err := rows.Scan(&c); err != nil {
-				rows.Close()
-				return Meta{}, err
-			}
-			have[c] = true
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
 			return Meta{}, err
 		}
 		var missing []string
@@ -74,15 +86,34 @@ func CheckSchema(ctx context.Context, db *sql.DB) (Meta, error) {
 		if len(missing) > 0 {
 			return Meta{}, fmt.Errorf("snapshot table %s lacks %s", table, strings.Join(missing, ", "))
 		}
+		if table == "_snapshot_meta" {
+			for _, c := range metaOptional {
+				optional[c] = "NULL"
+				if have[c] {
+					optional[c] = c
+				}
+			}
+		}
 	}
 	var m Meta
-	err := db.QueryRowContext(ctx, `SELECT captured_at, account_id, plugin_version, schema_version FROM _snapshot_meta`).
-		Scan(&m.CapturedAt, &m.AccountID, &m.PluginVersion, &m.SchemaVersion)
+	var source, complete sql.NullString
+	err := db.QueryRowContext(ctx, `SELECT captured_at, account_id, plugin_version, schema_version, `+optional["source"]+`, `+optional["complete"]+` FROM _snapshot_meta`).
+		Scan(&m.CapturedAt, &m.AccountID, &m.PluginVersion, &m.SchemaVersion, &source, &complete)
 	if err != nil {
 		return Meta{}, fmt.Errorf("snapshot metadata: %w", err)
 	}
 	if m.SchemaVersion != SchemaVersion {
 		return Meta{}, fmt.Errorf("snapshot schema version %d, want %d", m.SchemaVersion, SchemaVersion)
+	}
+	m.Source = SourceSteampipe
+	if source.Valid {
+		m.Source = source.String
+	}
+	if m.Source != SourceSteampipe && m.Source != SourceGAAD {
+		return Meta{}, inputError(codeSourceUnknown, "snapshot source %q is not %s or %s", m.Source, SourceSteampipe, SourceGAAD)
+	}
+	if m.Source == SourceGAAD && complete.String != "1" {
+		return Meta{}, inputError(codeCaptureIncomplete, "%s snapshot is not marked complete: its capture did not finish", SourceGAAD)
 	}
 	return m, nil
 }

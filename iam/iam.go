@@ -38,6 +38,7 @@ type Snapshot struct {
 	CapturedAt  string
 	AccountID   string
 	ToolVersion string
+	source      string // Meta.Source
 	assets      []transform.Asset
 	evidence    map[string]map[string][]Grant // asset ID -> field -> grants
 	admins      map[string]bool
@@ -134,7 +135,7 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 		}
 	}
 	var bad transform.Violations
-	principals, err := loadPrincipals(ctx, db, bad.Add)
+	principals, err := loadPrincipals(ctx, db, meta.Source, bad.Add)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +149,7 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 	if acct.now, err = time.Parse(time.RFC3339, meta.CapturedAt); err != nil {
 		return nil, fmt.Errorf("captured_at: %w", err)
 	}
-	snap := &Snapshot{CapturedAt: meta.CapturedAt, AccountID: meta.AccountID, ToolVersion: opt.ToolVersion,
+	snap := &Snapshot{CapturedAt: meta.CapturedAt, AccountID: meta.AccountID, ToolVersion: opt.ToolVersion, source: meta.Source,
 		evidence: map[string]map[string][]Grant{}, admins: map[string]bool{}}
 	for _, p := range principals {
 		esc := map[string]any{}
@@ -579,6 +580,7 @@ SELECT u.arn, json_extract(g.value, '$.Arn') AS grp
 
 // maxOnePage is IAM's default page size. Steampipe reads only the first
 // page of the lists in cutListsSQL, so one this long may have been cut.
+// GetAccountAuthorizationDetails (SourceGAAD) returns them whole.
 const maxOnePage = 100
 
 const cutListsSQL = `
@@ -636,7 +638,7 @@ const trustSQL = `SELECT arn, assume_role_policy FROM iam_role ORDER BY arn`
 
 // loadPrincipals reads every user and role with the rows SQL joins to it.
 // A bad row is passed to fail and loading goes on, so every fault is found.
-func loadPrincipals(ctx context.Context, db *sql.DB, fail func(code, format string, a ...any)) ([]principal, error) {
+func loadPrincipals(ctx context.Context, db *sql.DB, source string, fail func(code, format string, a ...any)) ([]principal, error) {
 	var out []principal
 	index := map[string]int{}
 	err := query(ctx, db, principalsSQL, func(cols []sql.NullString) error {
@@ -674,7 +676,7 @@ func loadPrincipals(ctx context.Context, db *sql.DB, fail func(code, format stri
 		return nil, err
 	}
 	err = query(ctx, db, cutListsSQL, func(c []sql.NullString) error {
-		if n, _ := strconv.Atoi(c[2].String); n >= maxOnePage { // NULL: none
+		if n, _ := strconv.Atoi(c[2].String); n >= maxOnePage && source != SourceGAAD { // NULL: none
 			fail(codeListMayBeCut, "%s %s has %d entries: capture reads only the first page of %d, so the list may be cut", c[0].String, c[1].String, n, maxOnePage)
 		}
 		return nil
@@ -829,7 +831,7 @@ func query(ctx context.Context, db *sql.DB, q string, row func([]sql.NullString)
 // Reader returns the snapshot as obs.v0.1 JSON, for stave.Apply.
 func (s *Snapshot) Reader() (io.Reader, error) {
 	return transform.Observation(s.CapturedAt, transform.GeneratedBy{
-		SourceType: "steampipe.sqlite", Tool: "privesc-transform", Provider: "aws", ToolVersion: s.ToolVersion,
+		SourceType: s.source + ".sqlite", Tool: "privesc-transform", Provider: "aws", ToolVersion: s.ToolVersion,
 	}, s.assets)
 }
 

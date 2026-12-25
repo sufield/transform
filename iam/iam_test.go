@@ -30,7 +30,7 @@ func newDB(t *testing.T) *sql.DB {
 		exec(t, db, "CREATE TABLE "+table+" ("+strings.Join(cols, " TEXT, ")+" TEXT)")
 	}
 	exec(t, db, MetaDDL("main"))
-	exec(t, db, `INSERT INTO _snapshot_meta VALUES ('2026-12-23T00:00:00Z', '000000000000', 'test', ?)`, SchemaVersion)
+	exec(t, db, `INSERT INTO _snapshot_meta (captured_at, account_id, plugin_version, schema_version) VALUES ('2026-12-23T00:00:00Z', '000000000000', 'test', ?)`, SchemaVersion)
 	return db
 }
 

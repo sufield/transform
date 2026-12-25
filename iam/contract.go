@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -24,6 +25,8 @@ const (
 	codeDefaultMissing       = "E_DEFAULT_VERSION_MISSING"
 	codeGroupNotInInput      = "E_GROUP_NOT_IN_INPUT"
 	codeListMayBeCut         = "E_LIST_MAY_BE_CUT"
+	codeSourceUnknown        = "E_SOURCE_UNKNOWN"
+	codeCaptureIncomplete    = "E_CAPTURE_INCOMPLETE"
 )
 
 // The IAM stage contracts, as named in transform.PipelineSchema.
@@ -47,6 +50,17 @@ func outputError(format string, a ...any) error {
 func Captured(ctx context.Context, db *sql.DB) ([]byte, error) {
 	doc := map[string][]map[string]any{}
 	for table, cols := range Tables {
+		if table == "_snapshot_meta" {
+			have, err := columns(ctx, db, table)
+			if err != nil {
+				return nil, err
+			}
+			for _, c := range metaOptional {
+				if have[c] {
+					cols = append(slices.Clip(cols), c)
+				}
+			}
+		}
 		quoted := make([]string, len(cols))
 		for i, c := range cols {
 			quoted[i] = `"` + c + `"`
