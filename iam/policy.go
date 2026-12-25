@@ -1,8 +1,10 @@
 package iam
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -93,6 +95,57 @@ func (d *document) UnmarshalJSON(b []byte) error {
 type policy struct {
 	Source string // managed policy ARN, or "inline:<owner ARN>:<policy name>"
 	Doc    document
+	list   string // the output list it belongs in: attached_policies, inline_policies or group_policies
+	id     string // how that list names it: the ARN of an attached policy, else the policy name
+	group  string // group_policies: the group's ARN
+}
+
+// statementOut is a statement as the snapshot carries it: whole, with a
+// field left out when the policy does not have it.
+type statementOut struct {
+	Sid         string                     `json:"Sid,omitempty"`
+	Effect      string                     `json:"Effect"`
+	Action      strs                       `json:"Action,omitempty"`
+	NotAction   strs                       `json:"NotAction,omitempty"`
+	Resource    strs                       `json:"Resource,omitempty"`
+	NotResource strs                       `json:"NotResource,omitempty"`
+	Condition   map[string]json.RawMessage `json:"Condition,omitempty"`
+}
+
+// policyLists is identity.policies: has_admin_access and every statement
+// that applies to p. All three lists are always there: capture fails on a
+// refused call, so a NULL list in the snapshot means the principal has none.
+// It does not write has_inline_policies, which would start another control.
+func policyLists(p principal, admin bool) map[string]any {
+	lists := map[string][]map[string]any{"attached_policies": {}, "inline_policies": {}, "group_policies": {}}
+	sorted := slices.Clone(p.policies)
+	slices.SortStableFunc(sorted, func(a, b policy) int {
+		return cmp.Or(strings.Compare(a.group, b.group), strings.Compare(a.id, b.id))
+	})
+	for _, pol := range sorted {
+		stmts := make([]statementOut, 0, len(pol.Doc.Statement))
+		for _, s := range pol.Doc.Statement {
+			effect := "Deny"
+			if strings.EqualFold(s.Effect, "Allow") {
+				effect = "Allow"
+			}
+			stmts = append(stmts, statementOut{Sid: s.Sid, Effect: effect, Action: s.Action, NotAction: s.NotAction,
+				Resource: s.Resource, NotResource: s.NotResource, Condition: s.Condition})
+		}
+		entry := map[string]any{"name": pol.id, "statements": stmts}
+		switch pol.list {
+		case "attached_policies":
+			entry = map[string]any{"arn": pol.id, "statements": stmts}
+		case "group_policies":
+			entry["group"] = pol.group
+		}
+		lists[pol.list] = append(lists[pol.list], entry)
+	}
+	out := map[string]any{"has_admin_access": admin}
+	for name, l := range lists {
+		out[name] = l
+	}
+	return out
 }
 
 // statementID names a statement for evidence: its Sid, else its position.

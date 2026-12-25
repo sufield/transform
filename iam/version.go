@@ -7,7 +7,7 @@ import (
 
 // release is raised by hand when the transform's output changes for a
 // reason paths.json does not show (a rule in the code, the JSON layout).
-const release = "1"
+const release = "2" // 2: identity.policies carries every statement
 
 // Version names this build of the transform: the release, a "+", and the
 // first 12 hex digits of the SHA-256 of the embedded paths.json, so a

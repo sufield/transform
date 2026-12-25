@@ -523,6 +523,177 @@
         }
       }
     },
+    "Policies": {
+      "description": "Every policy statement that applies to the principal. An empty list means the principal has none: capture fails on a refused call, so a list that was not read never gets here. group_policies holds the attached and the inline policies of every group of a user; it is empty for a role.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "has_admin_access",
+        "attached_policies",
+        "inline_policies",
+        "group_policies"
+      ],
+      "properties": {
+        "has_admin_access": {
+          "type": "boolean"
+        },
+        "attached_policies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "arn",
+              "statements"
+            ],
+            "properties": {
+              "arn": {
+                "type": "string",
+                "pattern": "^arn:aws:iam::([0-9]{12}|aws):policy/.+$"
+              },
+              "statements": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/PolicyStatement"
+                }
+              }
+            }
+          }
+        },
+        "inline_policies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "statements"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "statements": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/PolicyStatement"
+                }
+              }
+            }
+          }
+        },
+        "group_policies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "group",
+              "name",
+              "statements"
+            ],
+            "properties": {
+              "group": {
+                "type": "string",
+                "pattern": "^arn:aws:iam::[0-9]{12}:group/.+$"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "statements": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/PolicyStatement"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "PolicyStatement": {
+      "description": "One statement, whole. A field the policy does not have is left out.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "Effect"
+      ],
+      "properties": {
+        "Sid": {
+          "type": "string"
+        },
+        "Effect": {
+          "enum": [
+            "Allow",
+            "Deny"
+          ]
+        },
+        "Action": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "NotAction": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "Resource": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "NotResource": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "Condition": {
+          "type": "object",
+          "minProperties": 1
+        }
+      },
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "Action"
+              ]
+            },
+            {
+              "required": [
+                "NotAction"
+              ]
+            }
+          ]
+        },
+        {
+          "anyOf": [
+            {
+              "required": [
+                "Resource"
+              ]
+            },
+            {
+              "required": [
+                "NotResource"
+              ]
+            }
+          ]
+        }
+      ]
+    },
     "IamSnapshot": {
       "description": "What Transform promises: obs.v0.1 with closed objects, every path of the catalog on every asset, real booleans and no nulls. Every valid IamSnapshot is a valid obs.v0.1 Snapshot.",
       "type": "object",
@@ -618,16 +789,7 @@
                         ]
                       },
                       "policies": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": [
-                          "has_admin_access"
-                        ],
-                        "properties": {
-                          "has_admin_access": {
-                            "type": "boolean"
-                          }
-                        }
+                        "$ref": "#/$defs/Policies"
                       },
                       "escalation": {
                         "type": "object",
