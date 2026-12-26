@@ -9,11 +9,12 @@ transform/            shared: stage contracts, ContractError, obs.v0.1 envelope
   contract.go         PipelineSchema, ContractError, Violations, ExitCode
   obs.go              Asset, GeneratedBy, Observation
   pipeline.schema.json
-iam/                  IAM privilege escalation (today's only service)
+iam/                  IAM privilege escalation
+ec2/                  public EC2 instances that still allow IMDSv1
 ```
 
 Services import the root package, never the reverse. A new service (s3/,
-kms/) is a sibling of iam/.
+kms/) is a sibling of iam/ and ec2/; they never import each other.
 
 ## iam
 
@@ -65,12 +66,35 @@ admins := snap.Admins()                            // already admin, not escalat
 - `iam/policy.go` parses AWS policy JSON. S3, KMS and SQS policies use the
   same grammar: lift it into a shared package when a second service needs it.
 
+## ec2
+
+Reads EC2 instances from SQLite (`ec2_instance`, `_snapshot_meta`) and writes
+one `aws_ec2_instance` asset for each that is not terminated or shutting down.
+The mapping is one SQL file, `ec2/transform.sql`.
+
+```go
+snap, err := ec2.Transform(ctx, db, ec2.Options{}) // db: *sql.DB on the snapshot
+r, err := snap.Reader()                            // obs.v0.1 JSON, for stave.Apply
+```
+
+```json
+{"compute":{"kind":"instance","network":{"has_public_ip":true,"imdsv2_required":false}}}
+```
+
+`imdsv2_required: true` means: IMDSv1 can't be used on this instance, because
+tokens are required or the metadata service is off. A missing or unknown state,
+`HttpTokens` or `HttpEndpoint` is an input error that names the instance.
+
 ## Build and test
 
 Standard library only; the caller picks the SQLite driver (the app uses cgo
 `mattn/go-sqlite3`, these tests use pure-Go `modernc.org/sqlite`).
 `go test ./...` needs no emulator and checks that every package imports only
 the standard library and this module.
+
+`ec2/stavetest` runs ec2's output through Stave. It is its own module, so that
+this one never lists Stave, and needs its own command:
+`cd ec2/stavetest && go test ./...`. CI runs both.
 
 The privesc app uses this module through a
 `replace github.com/sufield/transform => <path to this checkout>` line in its
