@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:transform:schema:ec2:v0.1",
+  "title": "ec2 pipeline stage contracts",
+  "description": "Transform: CapturedEC2 in, Ec2Snapshot out. A failure is reported as the root package's ContractError.",
+  "$defs": {
+    "InstanceARN": {
+      "type": "string",
+      "pattern": "^arn:aws[a-z-]*:ec2:[a-z0-9-]+:[0-9]{12}:instance/i-.+$"
+    },
+    "CapturedEC2": {
+      "description": "The snapshot tables as one document: each table's rows, nulls included. JSON-text columns appear as JSON values.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ec2_instance", "_snapshot_meta"],
+      "properties": {
+        "ec2_instance": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["instance_id", "arn", "account_id", "region", "state", "public_ip", "network_interfaces", "metadata_options", "instance_profile_arn"],
+            "properties": {
+              "instance_id": { "type": "string", "pattern": "^i-.+$" },
+              "arn": { "$ref": "#/$defs/InstanceARN" },
+              "account_id": { "type": "string", "pattern": "^[0-9]{12}$" },
+              "region": { "type": "string", "minLength": 1 },
+              "state": { "enum": ["pending", "running", "stopping", "stopped", "shutting-down", "terminated"] },
+              "public_ip": { "type": ["string", "null"] },
+              "network_interfaces": {
+                "description": "NetworkInterfaces of DescribeInstances",
+                "type": ["array", "null"],
+                "items": {
+                  "type": "object",
+                  "required": ["NetworkInterfaceId"],
+                  "properties": { "NetworkInterfaceId": { "type": "string" } }
+                }
+              },
+              "metadata_options": {
+                "description": "MetadataOptions of DescribeInstances",
+                "type": ["object", "null"],
+                "required": ["HttpTokens", "HttpEndpoint"],
+                "properties": {
+                  "HttpTokens": { "enum": ["required", "optional"] },
+                  "HttpEndpoint": { "enum": ["enabled", "disabled"] }
+                }
+              },
+              "instance_profile_arn": {
+                "description": "names the role at risk; not in Ec2Snapshot, because Stave has no field for it",
+                "type": ["string", "null"]
+              }
+            },
+            "if": { "properties": { "state": { "enum": ["shutting-down", "terminated"] } } },
+            "else": {
+              "properties": {
+                "network_interfaces": { "type": "array" },
+                "metadata_options": { "type": "object" }
+              }
+            }
+          }
+        },
+        "_snapshot_meta": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["captured_at", "account_id", "plugin_version", "schema_version"],
+            "properties": {
+              "captured_at": { "type": "string", "format": "date-time" },
+              "account_id": { "type": "string", "pattern": "^[0-9]{12}$" },
+              "plugin_version": { "type": "string" },
+              "schema_version": { "const": 1 }
+            }
+          }
+        }
+      }
+    },
+    "Ec2Snapshot": {
+      "description": "What Transform promises: obs.v0.1 with closed objects, both facts on every instance, real booleans and no nulls.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "source", "generated_by", "captured_at", "assets"],
+      "properties": {
+        "schema_version": { "const": "obs.v0.1" },
+        "source": { "const": "deployed" },
+        "generated_by": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source_type", "tool", "provider"],
+          "properties": {
+            "source_type": { "const": "steampipe.sqlite" },
+            "tool": { "const": "ec2-transform" },
+            "provider": { "const": "aws" },
+            "tool_version": { "type": "string", "minLength": 1 },
+            "collected_by": { "type": "string", "minLength": 1 }
+          }
+        },
+        "captured_at": { "type": "string", "format": "date-time" },
+        "assets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "type", "vendor", "properties"],
+            "properties": {
+              "id": { "$ref": "#/$defs/InstanceARN" },
+              "type": { "const": "aws_ec2_instance" },
+              "vendor": { "const": "aws" },
+              "properties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["compute"],
+                "properties": {
+                  "compute": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "network"],
+                    "properties": {
+                      "kind": { "const": "instance" },
+                      "network": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["has_public_ip", "imdsv2_required"],
+                        "properties": {
+                          "has_public_ip": { "type": "boolean" },
+                          "imdsv2_required": {
+                            "description": "IMDSv1 can't be used on this instance, because tokens are required or the metadata service is off",
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
