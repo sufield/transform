@@ -1,10 +1,12 @@
 package iam
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -18,6 +20,7 @@ import (
 type Options struct {
 	Paths       []Path // nil: Paths()
 	ToolVersion string // the transform build, written as generated_by.tool_version; empty omits it
+	CollectedBy string // ARN of the credentials that collected the snapshot, written as generated_by.collected_by; empty omits it
 }
 
 // Grant is why one escalation field is open: the statement that allows the
@@ -33,11 +36,20 @@ type Grant struct {
 	reach               bool     // a grant of the path's first action, the one that must reach a target
 }
 
+// ControlGrant is a Grant with the asset and Stave control it explains.
+type ControlGrant struct {
+	AssetID string
+	Control string
+	Grant
+}
+
 // Snapshot is the transformed observation.
 type Snapshot struct {
 	CapturedAt  string
 	AccountID   string
 	ToolVersion string
+	CollectedBy string
+	paths       []Path // Options.Paths; nil: Paths()
 	source      string // Meta.Source
 	assets      []transform.Asset
 	evidence    map[string]map[string][]Grant // asset ID -> field -> grants
@@ -149,7 +161,7 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 	if acct.now, err = time.Parse(time.RFC3339, meta.CapturedAt); err != nil {
 		return nil, fmt.Errorf("captured_at: %w", err)
 	}
-	snap := &Snapshot{CapturedAt: meta.CapturedAt, AccountID: meta.AccountID, ToolVersion: opt.ToolVersion, source: meta.Source,
+	snap := &Snapshot{CapturedAt: meta.CapturedAt, AccountID: meta.AccountID, ToolVersion: opt.ToolVersion, CollectedBy: opt.CollectedBy, paths: opt.Paths, source: meta.Source,
 		evidence: map[string]map[string][]Grant{}, admins: map[string]bool{}}
 	for _, p := range principals {
 		esc := map[string]any{}
@@ -831,13 +843,48 @@ func query(ctx context.Context, db *sql.DB, q string, row func([]sql.NullString)
 // Reader returns the snapshot as obs.v0.1 JSON, for stave.Apply.
 func (s *Snapshot) Reader() (io.Reader, error) {
 	return transform.Observation(s.CapturedAt, transform.GeneratedBy{
-		SourceType: s.source + ".sqlite", Tool: "privesc-transform", Provider: "aws", ToolVersion: s.ToolVersion,
+		SourceType: s.source + ".sqlite", Tool: "privesc-transform", Provider: "aws", ToolVersion: s.ToolVersion, CollectedBy: s.CollectedBy,
 	}, s.assets)
 }
 
 // Evidence returns why field (e.g. "create_access_key") is open on asset.
 func (s *Snapshot) Evidence(assetID, field string) []Grant {
 	return s.evidence[assetID][field]
+}
+
+// Grants lists every grant with its control ID, sorted by asset, field and
+// control. Join it to Stave's findings on AssetID and Control.
+func (s *Snapshot) Grants() ([]ControlGrant, error) {
+	paths := s.paths
+	if paths == nil {
+		var err error
+		if paths, err = Paths(); err != nil {
+			return nil, err
+		}
+	}
+	controls := map[string][]string{} // field -> control IDs
+	add := func(field, control string) {
+		if !slices.Contains(controls[field], control) {
+			controls[field] = append(controls[field], control)
+		}
+	}
+	for _, p := range paths {
+		add(p.Field, p.Control)
+		if p.Also != nil {
+			add(cmp.Or(p.Also.Field, p.Field), p.Also.Control)
+		}
+	}
+	var out []ControlGrant
+	for _, asset := range slices.Sorted(maps.Keys(s.evidence)) {
+		for _, field := range s.Fields(asset) {
+			for _, control := range slices.Sorted(slices.Values(controls[field])) {
+				for _, g := range s.evidence[asset][field] {
+					out = append(out, ControlGrant{asset, control, g})
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 // Admin reports whether the principal already has full access; such

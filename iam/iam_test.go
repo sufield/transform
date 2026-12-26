@@ -200,10 +200,10 @@ func TestGlob(t *testing.T) {
 }
 
 // generated_by carries only keys Stave's obs.v0.1 schema allows: it rejects
-// any other (collected_by included).
+// any other.
 func TestGeneratedByKeys(t *testing.T) {
 	db := newDB(t)
-	s, err := Transform(context.Background(), db, Options{ToolVersion: "1.2.3"})
+	s, err := Transform(context.Background(), db, Options{ToolVersion: "1.2.3", CollectedBy: acct + "user/collector"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestGeneratedByKeys(t *testing.T) {
 		GeneratedBy map[string]any `json:"generated_by"`
 	}
 	json.Unmarshal(b, &env)
-	allowed := map[string]bool{"provider": true, "provider_version": true, "source_type": true, "tool": true, "tool_version": true}
+	allowed := map[string]bool{"provider": true, "provider_version": true, "source_type": true, "tool": true, "tool_version": true, "collected_by": true}
 	for k := range env.GeneratedBy {
 		if !allowed[k] {
 			t.Errorf("generated_by.%s: Stave rejects it", k)
@@ -221,6 +221,9 @@ func TestGeneratedByKeys(t *testing.T) {
 	}
 	if env.GeneratedBy["tool_version"] != "1.2.3" {
 		t.Errorf("tool_version = %v, want 1.2.3", env.GeneratedBy["tool_version"])
+	}
+	if env.GeneratedBy["collected_by"] != acct+"user/collector" {
+		t.Errorf("collected_by = %v, want the collector", env.GeneratedBy["collected_by"])
 	}
 }
 
@@ -230,5 +233,52 @@ func TestPolicyWithoutStatementsGrantsNothing(t *testing.T) {
 		if err := json.Unmarshal([]byte(doc), &d); err != nil || len(d.Statement) != 0 {
 			t.Errorf("%s: %v, %d statements", doc, err, len(d.Statement))
 		}
+	}
+}
+
+// Grants names each open field's controls: the path's own and its Also's,
+// on the same field or on a second one, sorted.
+func TestGrants(t *testing.T) {
+	db := newDB(t)
+	pol := managed(t, db, "p", `{"Statement":[{"Sid":"S","Action":["iam:AttachUserPolicy","iam:CreateAccessKey"],"Effect":"Allow","Resource":"*"}]}`)
+	b, a := user(t, db, "b", pol), user(t, db, "a", pol)
+	list := func(opt Options) (got []string) {
+		s, err := Transform(context.Background(), db, opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		grants, err := s.Grants()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range grants {
+			if g.Policy != pol || g.Statement != "S" {
+				t.Errorf("grant without its statement: %+v", g)
+			}
+			got = append(got, g.AssetID+" "+g.Control+" "+g.Action)
+		}
+		return got
+	}
+
+	const ctl = " CTL.IAM.ESCALATE."
+	var want []string
+	for _, u := range []string{a, b} {
+		want = append(want,
+			u+ctl+"ATTACHUSERPOLICY.001 iam:AttachUserPolicy",
+			u+ctl+"ATTACHUSERPOLICY.NOCONDITION.001 iam:AttachUserPolicy",
+			u+ctl+"CREATEACCESSKEY.001 iam:CreateAccessKey")
+	}
+	// Other catalog paths may use the same actions; compare only these controls.
+	got := slices.DeleteFunc(list(Options{}), func(s string) bool { return !slices.Contains(want, s) })
+	if !slices.Equal(got, want) {
+		t.Errorf("grants:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	// Options.Paths replaces the embedded catalog here too.
+	custom := []Path{{Actions: []string{"iam:CreateAccessKey"}, Target: "other_user", Field: "f", Control: "X.2",
+		Also: &Also{Control: "X.1", Field: "g", Target: "other_user"}}}
+	want = []string{a + " X.2 iam:CreateAccessKey", a + " X.1 iam:CreateAccessKey", b + " X.2 iam:CreateAccessKey", b + " X.1 iam:CreateAccessKey"}
+	if got := list(Options{Paths: custom}); !slices.Equal(got, want) {
+		t.Errorf("custom paths: %q, want %q", got, want)
 	}
 }
