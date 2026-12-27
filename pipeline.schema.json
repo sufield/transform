@@ -62,7 +62,7 @@
             "properties": {
               "arn": {
                 "type": "string",
-                "pattern": "^arn:aws:iam::[0-9]{12}:user/.+$"
+                "pattern": "^arn:aws[a-z-]*:iam::[0-9]{12}:user/.+$"
               },
               "name": {
                 "type": "string",
@@ -122,7 +122,7 @@
                     "type": "array",
                     "items": {
                       "type": "string",
-                      "pattern": "^arn:aws:iam::([0-9]{12}|aws):policy/.+$"
+                      "pattern": "^arn:aws[a-z-]*:iam::([0-9]{12}|aws):policy/.+$"
                     }
                   },
                   {
@@ -159,7 +159,7 @@
             "properties": {
               "arn": {
                 "type": "string",
-                "pattern": "^arn:aws:iam::[0-9]{12}:role/.+$"
+                "pattern": "^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+$"
               },
               "name": {
                 "type": "string",
@@ -225,7 +225,7 @@
                     "type": "array",
                     "items": {
                       "type": "string",
-                      "pattern": "^arn:aws:iam::([0-9]{12}|aws):policy/.+$"
+                      "pattern": "^arn:aws[a-z-]*:iam::([0-9]{12}|aws):policy/.+$"
                     }
                   },
                   {
@@ -260,7 +260,7 @@
             "properties": {
               "arn": {
                 "type": "string",
-                "pattern": "^arn:aws:iam::[0-9]{12}:group/.+$"
+                "pattern": "^arn:aws[a-z-]*:iam::[0-9]{12}:group/.+$"
               },
               "name": {
                 "type": "string",
@@ -307,7 +307,7 @@
                     "type": "array",
                     "items": {
                       "type": "string",
-                      "pattern": "^arn:aws:iam::([0-9]{12}|aws):policy/.+$"
+                      "pattern": "^arn:aws[a-z-]*:iam::([0-9]{12}|aws):policy/.+$"
                     }
                   },
                   {
@@ -331,7 +331,7 @@
             "properties": {
               "arn": {
                 "type": "string",
-                "pattern": "^arn:aws:iam::([0-9]{12}|aws):policy/.+$"
+                "pattern": "^arn:aws[a-z-]*:iam::([0-9]{12}|aws):policy/.+$"
               },
               "name": {
                 "type": "string",
@@ -422,7 +422,7 @@
             "properties": {
               "policy_arn": {
                 "type": "string",
-                "pattern": "^arn:aws:iam::[0-9]{12}:policy/.+$"
+                "pattern": "^arn:aws[a-z-]*:iam::[0-9]{12}:policy/.+$"
               },
               "version_id": {
                 "type": "string",
@@ -565,7 +565,7 @@
             "properties": {
               "arn": {
                 "type": "string",
-                "pattern": "^arn:aws:iam::([0-9]{12}|aws):policy/.+$"
+                "pattern": "^arn:aws[a-z-]*:iam::([0-9]{12}|aws):policy/.+$"
               },
               "statements": {
                 "type": "array",
@@ -612,7 +612,7 @@
             "properties": {
               "group": {
                 "type": "string",
-                "pattern": "^arn:aws:iam::[0-9]{12}:group/.+$"
+                "pattern": "^arn:aws[a-z-]*:iam::[0-9]{12}:group/.+$"
               },
               "name": {
                 "type": "string",
@@ -778,7 +778,7 @@
             "properties": {
               "id": {
                 "type": "string",
-                "pattern": "^arn:aws:iam::[0-9]{12}:(user|role)/.+$"
+                "pattern": "^arn:aws[a-z-]*:iam::[0-9]{12}:(user|role)/.+$"
               },
               "type": {
                 "enum": [

@@ -84,7 +84,7 @@ type roleRow struct {
 type account struct {
 	users, roles, groups []string
 	roleTrust            []roleRow
-	trustedBy            map[string][]string // service principal -> roles whose trust allows it
+	trustedBy            map[string][]string // service principal, without China's .cn -> roles whose trust allows it
 	now                  time.Time           // capture time: decides date conditions
 }
 
@@ -287,6 +287,12 @@ func extraField(name, target string, grants []Grant) any {
 	return nil
 }
 
+// partition returns the start of an ARN up to its service: "arn:aws:",
+// "arn:aws-us-gov:" or "arn:aws-cn:".
+func partition(arn string) string {
+	return arn[:strings.Index(arn, ":iam:")+1]
+}
+
 // assumeRole returns the roles p can assume, by AWS's rules for a caller in
 // the same account:
 //   - a trust policy naming p's ARN is enough on its own (Policy "trust:<role>");
@@ -298,7 +304,7 @@ func extraField(name, target string, grants []Grant) any {
 //     not a user named by ARN (AWS's rule); it always limits identity grants.
 func assumeRole(p principal, a *account, accountID string) []Grant {
 	const action = "sts:AssumeRole"
-	root := "arn:aws:iam::" + accountID + ":root"
+	root := partition(p.arn) + "iam::" + accountID + ":root"
 	var out []Grant
 	for _, r := range a.roleTrust {
 		role, trust := r.arn, r.trust
@@ -368,31 +374,32 @@ func assumeRole(p principal, a *account, accountID string) []Grant {
 // probe stands for "a resource of that type" when checking Deny and boundary.
 func latentCheck(accountID, target string, path Path, p principal) (check func(statement) string, probe string) {
 	if target == "service_resource" {
-		msg := "can reach existing " + path.ResourceKind + " (" + path.ResourcePrefix + "*); the snapshot is IAM only, so whether one exists is unknown"
+		prefix := strings.Replace(path.ResourcePrefix, "arn:aws:", partition(p.arn), 1)
+		msg := "can reach existing " + path.ResourceKind + " (" + prefix + "*); the snapshot is IAM only, so whether one exists is unknown"
 		return func(s statement) string {
 			if len(s.NotResource) > 0 {
 				// shortcut: open unless a NotResource pattern excludes the whole type;
 				// exact NotResource arithmetic on service ARNs needs captured resources.
 				for _, r := range s.NotResource {
-					if glob(r, path.ResourcePrefix+"\x00any") {
+					if glob(r, prefix+"\x00any") {
 						return ""
 					}
 				}
 				return msg
 			}
 			for _, r := range s.Resource {
-				if couldReachType(r, path.ResourcePrefix) {
+				if couldReachType(r, prefix) {
 					return msg
 				}
 			}
 			return ""
-		}, path.ResourcePrefix + "\x00any"
+		}, prefix + "\x00any"
 	}
 	typ, ok := latentTypes[target]
 	if !ok {
 		return nil, ""
 	}
-	probe = "arn:aws:iam::" + accountID + ":" + typ + "/\x00any" // an ARN no real resource has
+	probe = partition(p.arn) + "iam::" + accountID + ":" + typ + "/\x00any" // an ARN no real resource has
 	msg := "covers every " + typ + "; none exists in the snapshot"
 	switch target {
 	case "service_role":
@@ -678,7 +685,7 @@ SELECT at.principal, at.policy_arn, v.version_id, v.is_default, v.document
   FROM attached at
   JOIN iam_policy pol ON pol.arn = at.policy_arn
   LEFT JOIN iam_policy_version v ON v.policy_arn = at.policy_arn
- WHERE at.policy_arn NOT LIKE 'arn:aws:iam::aws:%'
+ WHERE at.policy_arn NOT LIKE 'arn:%:iam::aws:%'
  ORDER BY 1, 2, 3`
 
 // versionsSQL lists every policy version, so a bad document is reported
@@ -839,6 +846,7 @@ func loadAccount(ctx context.Context, db *sql.DB, principals []principal, bad *t
 				continue
 			}
 			for _, svc := range st.Principal.Service {
+				svc = strings.TrimSuffix(svc, ".cn") // China: ec2.amazonaws.com.cn is ec2.amazonaws.com
 				if !seen[svc] {
 					seen[svc] = true
 					a.trustedBy[svc] = append(a.trustedBy[svc], r.arn)

@@ -16,7 +16,8 @@ type Path struct {
 	Target        string   `json:"target"`
 	Service       string   `json:"service,omitempty"` // service_role: the service the passed role must trust
 	// service_resource: existing resources of another service, which the
-	// IAM-only snapshot does not capture. ResourcePrefix is their ARN prefix.
+	// IAM-only snapshot does not capture. ResourcePrefix is their ARN prefix,
+	// written for the partition aws.
 	ResourcePrefix string `json:"resource_prefix,omitempty"`
 	ResourceKind   string `json:"resource_kind,omitempty"`
 	SameTarget     bool   `json:"same_target,omitempty"` // every action must reach the same resource

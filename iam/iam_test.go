@@ -54,12 +54,14 @@ func managed(t *testing.T, db *sql.DB, name, doc string) string {
 	return arn
 }
 
+// run transforms db, and checks that it opens the same paths in every partition.
 func run(t *testing.T, db *sql.DB) *Snapshot {
 	t.Helper()
 	s, err := Transform(context.Background(), db, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	samePathsElsewhere(t, db, s)
 	return s
 }
 
