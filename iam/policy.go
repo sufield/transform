@@ -206,13 +206,16 @@ func actionMatches(pattern, action string) bool {
 	return glob(strings.ToLower(pattern), strings.ToLower(action))
 }
 
+// anyRun in glob's text stands for any run of characters: only a * matches it.
+const anyRun = "\x03"
+
 // glob matches * (any run, including empty) and ? (one character).
 func glob(p, s string) bool {
 	star, mark := -1, 0
 	i, j := 0, 0
 	for j < len(s) {
 		switch {
-		case i < len(p) && (p[i] == '?' || p[i] == s[j]):
+		case i < len(p) && (p[i] == '?' && s[j] != anyRun[0] || p[i] == s[j]):
 			i++
 			j++
 		case i < len(p) && p[i] == '*':

@@ -109,12 +109,12 @@ var resolvers = map[string]func(a *account, p principal, path Path) []string{
 		return []string{p.arn}
 	},
 	"own_group": func(_ *account, p principal, _ Path) []string { return p.groups },
-	// Own customer policies with a non-default version that grants more than
-	// the default (privesc2): SetDefaultPolicyVersion switches to it.
+	// Own customer policies with a non-default version that could give more
+	// access than the default (privesc2): SetDefaultPolicyVersion switches to it.
 	"own_policy_versions": func(_ *account, p principal, _ Path) []string {
 		var out []string
 		for _, arn := range ownPolicies(p) {
-			if hasBroaderVersion(p.ownPolicies[arn]) {
+			if hasBroaderVersion(p, p.ownPolicies[arn]) {
 				out = append(out, arn)
 			}
 		}
