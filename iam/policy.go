@@ -40,14 +40,12 @@ func oneOrMany[T any](dec *jsontext.Decoder, kinds string) ([]T, error) {
 	return list, err
 }
 
-// strs is an IAM policy element that may be one string or a list. In a parsed
-// document it is empty only when the policy does not have it.
+// strs is an IAM policy element that may be one string or a list. It is nil
+// when the policy does not have it, and empty for [].
 type strs []string
 
 func (s *strs) UnmarshalJSONFrom(dec *jsontext.Decoder) (err error) {
-	if *s, err = oneOrMany[string](dec, `"`); err == nil && len(*s) == 0 {
-		return errors.New("empty list")
-	}
+	*s, err = oneOrMany[string](dec, `"`)
 	return err
 }
 
@@ -76,24 +74,30 @@ func (c *condition) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 }
 
 // principals is who a trust statement names; Principal "*" counts as AWS "*".
-type principals struct{ AWS, Service, Federated, CanonicalUser strs }
+type principals struct {
+	AWS, Service, Federated, CanonicalUser strs
+	present                                bool // the statement has the key, if only as {}
+}
 
 func (p *principals) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	if dec.PeekKind() == '"' {
+	p.present = true
+	switch dec.PeekKind() {
+	case 'n':
+		return errors.New("null is not allowed here")
+	case '"':
 		if err := json.UnmarshalDecode(dec, &p.AWS); err != nil || p.AWS[0] != "*" {
 			return cmp.Or(err, errors.New(`neither "*" nor an object`))
 		}
 		return nil
 	}
 	type object principals // without this method
-	if err := json.UnmarshalDecode(dec, (*object)(p)); err != nil || p.count() == 0 {
-		return cmp.Or(err, errors.New("names nobody"))
-	}
-	return nil
+	return json.UnmarshalDecode(dec, (*object)(p))
 }
 
-func (p principals) count() int {
-	return len(p.AWS) + len(p.Service) + len(p.Federated) + len(p.CanonicalUser)
+// empty reports a list without principals, or no list at all.
+func (p principals) empty() bool {
+	lists := slices.DeleteFunc([]strs{p.AWS, p.Service, p.Federated, p.CanonicalUser}, func(l strs) bool { return l == nil })
+	return len(lists) == 0 || slices.ContainsFunc(lists, func(l strs) bool { return len(l) == 0 })
 }
 
 // effect is effectAllow or effectDeny in every parsed document.
@@ -111,6 +115,12 @@ type statement struct {
 	Resource, NotResource   strs
 	Condition               condition
 	Principal, NotPrincipal principals
+}
+
+// idle reports an identity statement that applies to nothing, because its
+// Action or Resource is an empty list.
+func (s statement) idle() bool {
+	return len(s.Action)+len(s.NotAction) == 0 || len(s.Resource)+len(s.NotResource) == 0
 }
 
 type statements []statement
@@ -141,9 +151,9 @@ type policy struct {
 type statementOut struct {
 	Sid         string    `json:"Sid,omitempty"`
 	Effect      effect    `json:"Effect"`
-	Action      strs      `json:"Action,omitempty"`
+	Action      strs      `json:"Action,omitzero"`
 	NotAction   strs      `json:"NotAction,omitempty"`
-	Resource    strs      `json:"Resource,omitempty"`
+	Resource    strs      `json:"Resource,omitzero"`
 	NotResource strs      `json:"NotResource,omitempty"`
 	Condition   condition `json:"Condition,omitempty"`
 }
@@ -257,23 +267,26 @@ func parseDocument(label, text string, trust bool) (document, transform.Violatio
 		fail := func(code, format string, a ...any) {
 			bad.Add(code, "%s statement %s: "+format, append([]any{label, statementID(st, i)}, a...)...)
 		}
-		one := func(key string, n, not int, none string) {
-			if n == 0 && not == 0 {
+		one := func(key string, has, hasNot, emptyNot bool, none string) {
+			switch {
+			case !has && !hasNot:
 				fail(none, "no %s or Not%s", key, key)
-			} else if n > 0 && not > 0 {
+			case has && hasNot:
 				fail(codeDocumentInvalid, "both %s and Not%s", key, key)
+			case hasNot && emptyNot: // "nothing excluded" could mean everything: not guessed
+				fail(codeDocumentInvalid, "empty Not%s", key)
 			}
 		}
 		if st.Effect != effectAllow && st.Effect != effectDeny {
 			fail(codeStatementEffect, "Effect %q is not Allow or Deny", st.Effect)
 		}
-		one("Action", len(st.Action), len(st.NotAction), codeStatementNoAction)
+		one("Action", st.Action != nil, st.NotAction != nil, len(st.NotAction) == 0, codeStatementNoAction)
 		if trust {
-			one("Principal", st.Principal.count(), st.NotPrincipal.count(), codeStatementNoPrincipal)
+			one("Principal", st.Principal.present, st.NotPrincipal.present, st.NotPrincipal.empty(), codeStatementNoPrincipal)
 			continue
 		}
-		one("Resource", len(st.Resource), len(st.NotResource), codeStatementNoResource)
-		if st.Principal.count()+st.NotPrincipal.count() > 0 {
+		one("Resource", st.Resource != nil, st.NotResource != nil, len(st.NotResource) == 0, codeStatementNoResource)
+		if st.Principal.present || st.NotPrincipal.present {
 			fail(codeDocumentInvalid, "Principal or NotPrincipal in an identity policy")
 		}
 	}

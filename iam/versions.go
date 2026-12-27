@@ -35,7 +35,7 @@ func hasBroaderVersion(versions []policyVersion) bool {
 func broader(other, def document) bool {
 	covered := func(pattern string) bool {
 		for _, st := range def.Statement {
-			if st.Effect == effectAllow {
+			if st.Effect == effectAllow && !st.idle() {
 				if _, ok := allows(st, pattern); ok {
 					return true
 				}
@@ -44,7 +44,7 @@ func broader(other, def document) bool {
 		return false
 	}
 	for _, st := range other.Statement {
-		if st.Effect != effectAllow {
+		if st.Effect != effectAllow || st.idle() {
 			continue
 		}
 		pats := st.Action

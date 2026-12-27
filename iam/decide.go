@@ -149,7 +149,7 @@ func isAdmin(p principal, now time.Time) bool {
 	admin := false
 	for _, pol := range p.policies {
 		for _, s := range pol.Doc.Statement {
-			if s.Effect == effectDeny {
+			if s.Effect == effectDeny && !s.idle() {
 				return false
 			}
 		}

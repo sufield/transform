@@ -648,7 +648,6 @@
         },
         "Action": {
           "type": "array",
-          "minItems": 1,
           "items": {
             "type": "string"
           }
@@ -662,7 +661,6 @@
         },
         "Resource": {
           "type": "array",
-          "minItems": 1,
           "items": {
             "type": "string"
           }

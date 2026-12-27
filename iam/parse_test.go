@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -50,19 +51,22 @@ var badDocuments = []struct {
 	{"Principal and NotPrincipal", "trust", `{"Statement":[{"Effect":"Allow","Action":"s3:*","Principal":"*","NotPrincipal":{"AWS":"*"}}]}`, codeDocumentInvalid, "NotPrincipal"},
 	{"no Principal or NotPrincipal", "trust", `{"Statement":[{"Effect":"Allow","Action":"s3:*"}]}`, codeStatementNoPrincipal, "NotPrincipal"},
 	{"null Action", "", `{"Statement":[{"Effect":"Allow","Action":null,WHERE}]}`, codeDocumentInvalid, "Action"},
-	{"empty list of actions", "", `{"Statement":[{"Effect":"Allow","Action":[],WHERE}]}`, codeDocumentInvalid, "Action"},
+	{"empty NotAction", "", `{"Statement":[{"Effect":"Allow","NotAction":[],WHERE}]}`, codeDocumentInvalid, "NotAction"},
+	{"empty Action and NotAction", "", `{"Statement":[{"Effect":"Allow","Action":[],"NotAction":"s3:*",WHERE}]}`, codeDocumentInvalid, "NotAction"},
 	{"null in a list of actions", "", `{"Statement":[{"Effect":"Allow","Action":["s3:GetObject",null],WHERE}]}`, codeDocumentInvalid, "Action"},
 	{"number in a list of actions", "", `{"Statement":[{"Effect":"Allow","NotAction":["s3:GetObject",1],WHERE}]}`, codeDocumentInvalid, "NotAction"},
 	{"list in a list of actions", "", `{"Statement":[{"Effect":"Allow","Action":[["s3:GetObject"]],WHERE}]}`, codeDocumentInvalid, "Action"},
 	{"null Resource", "identity", `{"Statement":[{"Effect":"Allow","Action":"s3:*","Resource":null}]}`, codeDocumentInvalid, "Resource"},
-	{"empty list of resources", "identity", `{"Statement":[{"Effect":"Allow","Action":"s3:*","NotResource":[]}]}`, codeDocumentInvalid, "NotResource"},
+	{"empty NotResource", "identity", `{"Statement":[{"Effect":"Allow","Action":"s3:*","NotResource":[]}]}`, codeDocumentInvalid, "NotResource"},
 	{"object as Resource", "identity", `{"Statement":[{"Effect":"Allow","Action":"s3:*","Resource":{}}]}`, codeDocumentInvalid, "Resource"},
 	{"number as principal", "trust", `{"Statement":[{"Effect":"Allow","Action":"s3:*","Principal":{"AWS":123456789012}}]}`, codeDocumentInvalid, "AWS"},
 	{"null as principal", "trust", `{"Statement":[{"Effect":"Allow","Action":"s3:*","Principal":{"Service":null}}]}`, codeDocumentInvalid, "Service"},
-	{"empty list of principals", "trust", `{"Statement":[{"Effect":"Allow","Action":"s3:*","Principal":{"Federated":[]}}]}`, codeDocumentInvalid, "Federated"},
+	{"empty list in NotPrincipal", "trust", `{"Statement":[{"Effect":"Deny","Action":"s3:*","NotPrincipal":{"AWS":"*","Federated":[]}}]}`, codeDocumentInvalid, "NotPrincipal"},
+	{"NotPrincipal without keys", "trust", `{"Statement":[{"Effect":"Deny","Action":"s3:*","NotPrincipal":{}}]}`, codeDocumentInvalid, "NotPrincipal"},
+	{"empty Principal and NotPrincipal", "trust", `{"Statement":[{"Effect":"Deny","Action":"s3:*","Principal":{},"NotPrincipal":{"AWS":"*"}}]}`, codeDocumentInvalid, "NotPrincipal"},
+	{"empty Principal in an identity policy", "identity", `{"Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*","Principal":{}}]}`, codeDocumentInvalid, "Principal"},
 	{"null in a list of principals", "trust", `{"Statement":[{"Effect":"Allow","Action":"s3:*","Principal":{"CanonicalUser":["a",null]}}]}`, codeDocumentInvalid, "CanonicalUser"},
 	{"Principal that is another string", "trust", `{"Statement":[{"Effect":"Allow","Action":"s3:*","Principal":"ec2.amazonaws.com"}]}`, codeDocumentInvalid, "Principal"},
-	{"Principal without keys", "trust", `{"Statement":[{"Effect":"Allow","Action":"s3:*","Principal":{}}]}`, codeDocumentInvalid, "Principal"},
 	{"null Principal", "trust", `{"Statement":[{"Effect":"Allow","Action":"s3:*","Principal":null,"NotPrincipal":{"AWS":"*"}}]}`, codeDocumentInvalid, "Principal"},
 	{"list as Principal", "trust", `{"Statement":[{"Effect":"Allow","Action":"s3:*","Principal":["*"]}]}`, codeDocumentInvalid, "Principal"},
 	{"null Condition", "", `{"Statement":[{"Effect":"Allow","Action":"s3:*",WHERE,"Condition":null}]}`, codeDocumentInvalid, "Condition"},
@@ -81,6 +85,10 @@ var goodDocuments = []struct{ name, only, doc string }{
 	{"lists of principals", "trust", `{"Statement":[{"Effect":"Allow","Action":["sts:AssumeRole","sts:TagSession"],"Principal":{"AWS":["000000000000"],"Service":"ec2.amazonaws.com","Federated":["a","b"],"CanonicalUser":"c"}}]}`},
 	{"every principal", "trust", `{"Statement":[{"Effect":"Allow","Action":"sts:AssumeRole","Principal":"*"}]}`},
 	{"condition values", "", `{"Statement":[{"Effect":"Allow","Action":"s3:*",WHERE,"Condition":{"Bool":{"a:b":true,"a:c":"false","a:d":[true,"false"]},"NumericLessThan":{"a:e":1.50,"a:f":"2","a:g":[3,"4"]},"StringEquals":{"a:h":[]}}}]}`},
+	{"empty list of actions", "", `{"Statement":[{"Effect":"Allow","Action":[],WHERE},{"Effect":"Deny","Action":[],WHERE}]}`},
+	{"empty list of resources", "identity", `{"Statement":[{"Effect":"Allow","Action":"s3:*","Resource":[]},{"Effect":"Deny","NotAction":"s3:*","Resource":[]}]}`},
+	{"empty list of principals", "trust", `{"Statement":[{"Effect":"Allow","Action":"s3:*","Principal":{"Federated":[]}},{"Effect":"Deny","Action":"s3:*","Principal":{"AWS":[],"Service":"ec2.amazonaws.com"}}]}`},
+	{"Principal without keys", "trust", `{"Statement":[{"Effect":"Allow","Action":"s3:*","Principal":{}},{"Effect":"Deny","Action":"s3:*","Principal":{}}]}`},
 	{"unknown condition operator", "", `{"Statement":[{"Effect":"Allow","Action":"s3:*",WHERE,"Condition":{"NoSuchOperator":{"a:b":"c"}}}]}`},
 	{"URL-encoded", "", url.QueryEscape(`{"Statement":[{"Effect":"Allow","Action":"s3:*",`) + "WHERE" + url.QueryEscape(`}]}`)},
 }
@@ -176,7 +184,9 @@ func TestGoodDocumentsAccepted(t *testing.T) {
 			t.Run(c.name+"/"+p.name, func(t *testing.T) {
 				db := newDB(t)
 				p.put(t, db, filled(c.doc, p.trust))
-				run(t, db)
+				if err := CheckOutput(context.Background(), db, readAll(t, run(t, db)), nil); err != nil {
+					t.Error(err)
+				}
 			})
 		}
 	}
@@ -189,6 +199,72 @@ func TestConditionTextKept(t *testing.T) {
 	want := `"Condition":{"Bool":{"z:b":true,"a:b":"é"},"NumericLessThan":{"z:n":[1.50,"1e3"]}}`
 	if got := string(readAll(t, run(t, db))); !strings.Contains(got, want) {
 		t.Errorf("no %s in %s", want, got)
+	}
+}
+
+// A statement with an empty Action, Resource or Principal applies to nothing:
+// as an Allow it opens no path, as a Deny it blocks none.
+func TestEmptyStatementAppliesToNothing(t *testing.T) {
+	for name, empty := range map[string]string{
+		"Action":                 `"Action":[],"Resource":"*"`,
+		"Resource":               `"Action":"*","Resource":[]`,
+		"Resource and NotAction": `"NotAction":"s3:*","Resource":[]`,
+		"Action and NotResource": `"Action":[],"NotResource":"a"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := newDB(t)
+			stmt := func(effect string) string { return `{"Effect":"` + effect + `",` + empty + `}` }
+			withDeny := func(action string) string {
+				return `{"Statement":[{"Effect":"Allow","Action":"` + action + `","Resource":"*"},` + stmt("Deny") + `]}`
+			}
+			onlyAllow := user(t, db, "allow", managed(t, db, "allow", `{"Statement":[`+stmt("Allow")+`]}`))
+			denied := user(t, db, "deny", managed(t, db, "deny", withDeny("iam:CreateAccessKey")))
+			admin := user(t, db, "admin", managed(t, db, "admin", withDeny("*")))
+			bounded := user(t, db, "bounded", managed(t, db, "keys", allow("iam:CreateAccessKey", "*")))
+			setBoundary(t, db, "iam_user", bounded, managed(t, db, "boundary", `{"Statement":[`+stmt("Allow")+`]}`))
+			// privesc2: a version that applies to nothing is not a broader one, nor does it cover one
+			narrow := managed(t, db, "narrow", setDefault)
+			addVersion(t, db, narrow, "v1", false, `{"Statement":[`+stmt("Allow")+`]}`)
+			addVersion(t, db, narrow, "v2", true, setDefault)
+			wide := managed(t, db, "wide", `{"Statement":[`+stmt("Allow")+`,{"Effect":"Allow","Action":"iam:SetDefaultPolicyVersion","Resource":"*"}]}`)
+			addVersion(t, db, wide, "v1", false, allow("iam:*", "*"))
+			addVersion(t, db, wide, "v2", true, `{"Statement":[`+stmt("Allow")+`,{"Effect":"Allow","Action":"iam:SetDefaultPolicyVersion","Resource":"*"}]}`)
+			sameVersions, widerVersion := user(t, db, "narrow", narrow), user(t, db, "wide", wide)
+
+			s := run(t, db)
+			for _, u := range []string{onlyAllow, bounded, sameVersions} {
+				if f := s.Fields(u); len(f) != 0 {
+					t.Errorf("%s: open %q, want none", u, f)
+				}
+			}
+			if s.Evidence(denied, "create_access_key") == nil {
+				t.Error("an empty Deny blocks a path")
+			}
+			if !s.Admin(admin) {
+				t.Error("an empty Deny makes an admin look limited")
+			}
+			if s.Evidence(widerVersion, "create_policy_version") == nil {
+				t.Error("an empty Allow hides a broader version")
+			}
+		})
+	}
+}
+
+func TestEmptyPrincipalIsNobody(t *testing.T) {
+	for _, nobody := range []string{`{}`, `{"AWS":[]}`, `{"Service":[]}`} {
+		db := newDB(t)
+		u := user(t, db, "u", managed(t, db, "p", `{"Statement":[{"Effect":"Allow","Action":["sts:AssumeRole","iam:PassRole","lambda:CreateFunction","lambda:InvokeFunction"],"Resource":"*"}]}`))
+		stmt := func(effect, who string) string {
+			return `{"Effect":"` + effect + `","Action":"sts:AssumeRole","Principal":` + who + `}`
+		}
+		serviceRole(t, db, "closed", `{"Statement":[`+stmt("Allow", nobody)+`]}`)
+		open := serviceRole(t, db, "open", `{"Statement":[`+stmt("Allow", `{"AWS":"*","Service":"lambda.amazonaws.com"}`)+`,`+stmt("Deny", nobody)+`]}`)
+		s := run(t, db)
+		for _, f := range []string{"assume_role", "passrole_createfunction"} {
+			if got := targets(t, s, u, f); !slices.Equal(got, []string{open}) {
+				t.Errorf("%s: %s reaches %q, want only %s", nobody, f, got, open)
+			}
+		}
 	}
 }
 
@@ -214,7 +290,7 @@ func FuzzParseDocument(f *testing.F) {
 			if st.Effect != "Allow" && st.Effect != "Deny" {
 				t.Errorf("statement %d: Effect %q", i, st.Effect)
 			}
-			if (len(st.Action) > 0) == (len(st.NotAction) > 0) {
+			if (st.Action != nil) == (st.NotAction != nil) || st.NotAction != nil && len(st.NotAction) == 0 {
 				t.Errorf("statement %d: Action %q, NotAction %q", i, st.Action, st.NotAction)
 			}
 		}
