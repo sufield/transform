@@ -22,15 +22,32 @@ Reads an IAM snapshot (SQLite tables captured by the privesc app in
 stave-labs, `workshop/emulator/apps/privesc`) and decides, for each user and
 role, which of the Bishop Fox privilege-escalation paths (the 30, plus
 privesc2) and the lateral paths iam-015 and iam-018 are open, with the
-evidence for each: policy, statement, action, targets, latent capability and
-conditions it cannot settle.
+evidence for each: policy, statement, action, how the statement covers the
+action, targets, latent capability and conditions it cannot settle.
 
 ```go
 snap, err := iam.Transform(ctx, db, iam.Options{}) // db: *sql.DB on the snapshot
 r, err := snap.Reader()                            // obs.v0.1 JSON
 grants := snap.Evidence(assetARN, "create_access_key")
+doc, ok := snap.Document(grants[0].Policy)         // that policy as plain JSON
 admins := snap.Admins()                            // already admin, not escalating
 ```
+
+**transform interprets policies; libraries that use its evidence don't.** A
+`Grant` says all they need to know about a statement:
+
+- `StatementIndex`: its position in the policy, from 0. `Statement` is its Sid,
+  and two statements can share one.
+- `Match`: how it covers the action.
+  - `named`: every pattern that covers it is the action's exact name.
+  - `wildcard`: at least one pattern covers it through `*` or `?`.
+  - `not_action`: a `NotAction` that doesn't list it.
+
+`snap.Document(policy)` returns a policy that a `Grant` names (managed, inline
+or trust) as captured, URL-decoded if it was stored encoded. `StatementIndex`
+counts in its `Statement`; one that is a single object is statement 0.
+`StatementIndex` and `Match` are Go fields only: they are not in the
+observation's `granted_by`, nor in a `Grant` written as JSON.
 
 - `iam/schema.go`: the tables (schema version 2, with `iam_policy_version`)
   and `_snapshot_meta`, checked by `CheckSchema`.

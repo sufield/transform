@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -25,7 +26,8 @@ type Options struct {
 
 // Grant is why one escalation field is open: the statement that allows the
 // action, the resources it reaches, and condition keys the snapshot cannot
-// settle (the finding is kept; a gap never reads as safe).
+// settle (the finding is kept; a gap never reads as safe). Its JSON is what
+// obs.v0.1 carries as granted_by; StatementIndex and Match are not in it.
 type Grant struct {
 	Policy              string   `json:"policy"`
 	Statement           string   `json:"statement"`
@@ -33,6 +35,8 @@ type Grant struct {
 	Targets             []string `json:"targets,omitempty"`
 	Latent              string   `json:"latent,omitempty"` // covers every resource of a type, none exists yet
 	UndecidedConditions []string `json:"undecided_conditions,omitempty"`
+	StatementIndex      int      `json:"-"` // the statement's position in the policy, from 0: two statements can share a Sid
+	Match               string   `json:"-"` // how the statement covers the action: "named", "wildcard" or "not_action"; see allows
 	reach               bool     // a grant of the path's first action, the one that must reach a target
 }
 
@@ -54,6 +58,7 @@ type Snapshot struct {
 	assets      []transform.Asset
 	evidence    map[string]map[string][]Grant // asset ID -> field -> grants
 	admins      map[string]bool
+	documents   map[string]string // Grant.Policy -> the policy, decoded
 }
 
 // principal is one user or role with everything SQL joined to it: the
@@ -162,11 +167,19 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 		return nil, fmt.Errorf("captured_at: %w", err)
 	}
 	snap := &Snapshot{CapturedAt: meta.CapturedAt, AccountID: meta.AccountID, ToolVersion: opt.ToolVersion, CollectedBy: opt.CollectedBy, paths: opt.Paths, source: meta.Source,
-		evidence: map[string]map[string][]Grant{}, admins: map[string]bool{}}
+		evidence: map[string]map[string][]Grant{}, admins: map[string]bool{}, documents: map[string]string{}}
+	for _, r := range acct.roleTrust {
+		if r.trust.text != "" { // no trust policy: nothing to return
+			snap.documents["trust:"+r.arn] = r.trust.text
+		}
+	}
 	for _, p := range principals {
 		esc := map[string]any{}
 		admin := isAdmin(p, acct.now)
 		snap.admins[p.arn] = admin
+		for _, pol := range p.policies {
+			snap.documents[pol.Source] = pol.Doc.text
+		}
 		set := func(field, target string, path Path, extra []string) error {
 			var grants []Grant
 			switch resolve, ok := resolvers[target]; {
@@ -278,7 +291,8 @@ func assumeRole(p principal, a *account, accountID string) []Grant {
 		var named, viaAccount []Grant
 		deny := false
 		for i, st := range trust.Statement {
-			if _, ok := allows(st, action); !ok {
+			match, ok := allows(st, action)
+			if !ok {
 				continue
 			}
 			ok, undecided := applies(st, a.now)
@@ -294,7 +308,7 @@ func assumeRole(p principal, a *account, accountID string) []Grant {
 				if !strings.EqualFold(st.Effect, "Allow") {
 					continue
 				}
-				g := Grant{Policy: "trust:" + role, Statement: statementID(st, i), Action: action, Targets: []string{role}, UndecidedConditions: undecided, reach: true}
+				g := Grant{Policy: "trust:" + role, Statement: statementID(st, i), StatementIndex: i, Match: match, Action: action, Targets: []string{role}, UndecidedConditions: undecided, reach: true}
 				if self {
 					named = append(named, g)
 				} else if account {
@@ -310,11 +324,12 @@ func assumeRole(p principal, a *account, accountID string) []Grant {
 				if !strings.EqualFold(st.Effect, "Allow") {
 					continue
 				}
-				if _, ok := allows(st, action); !ok || len(reach(st, p, []string{role})) == 0 {
+				match, ok := allows(st, action)
+				if !ok || len(reach(st, p, []string{role})) == 0 {
 					continue
 				}
 				if ok, und := applies(st, a.now); ok {
-					identity = append(identity, Grant{Policy: pol.Source, Statement: statementID(st, i), Action: action, Targets: []string{role}, UndecidedConditions: append(und, denyUndecided...), reach: true})
+					identity = append(identity, Grant{Policy: pol.Source, Statement: statementID(st, i), StatementIndex: i, Match: match, Action: action, Targets: []string{role}, UndecidedConditions: append(und, denyUndecided...), reach: true})
 				}
 			}
 		}
@@ -414,7 +429,7 @@ func evaluate(p principal, actions []string, candidates []string, latent func(st
 				if !strings.EqualFold(s.Effect, "Allow") {
 					continue
 				}
-				matched, ok := allows(s, action)
+				match, ok := allows(s, action)
 				if !ok {
 					continue
 				}
@@ -422,7 +437,10 @@ func evaluate(p principal, actions []string, candidates []string, latent func(st
 				if !ok {
 					continue
 				}
-				grant := Grant{Policy: pol.Source, Statement: statementID(s, i), Action: matched}
+				grant := Grant{Policy: pol.Source, Statement: statementID(s, i), StatementIndex: i, Match: match, Action: action}
+				if match == "not_action" {
+					grant.Action += " (NotAction)" // in obs.v0.1 since before Match; assumeRole's grants never had it
+				}
 				keep := func(resource string) bool {
 					ok, und := permitted(p, action, resource, now)
 					undecided = append(undecided, und...)
@@ -491,23 +509,30 @@ func targetSet(gs []Grant) []string {
 }
 
 // allows reports whether statement s covers action, through Action or as an
-// Allow with NotAction that does not list it. It returns the action, or the
-// matching pattern's description, for evidence.
-func allows(s statement, action string) (string, bool) {
+// Allow with NotAction that does not list it. It returns how, as Grant.Match:
+//
+//	named       every pattern that covers it is the action's exact name
+//	wildcard    at least one covers it through * or ?
+//	not_action  a NotAction that does not list it
+func allows(s statement, action string) (match string, ok bool) {
 	for _, pat := range s.Action {
-		if actionMatches(pat, action) {
-			return action, true
+		if !actionMatches(pat, action) {
+			continue
 		}
+		if strings.ToLower(pat) != strings.ToLower(action) {
+			return "wildcard", true
+		}
+		match = "named"
 	}
-	if len(s.NotAction) == 0 {
-		return "", false
+	if match != "" || len(s.NotAction) == 0 {
+		return match, match != ""
 	}
 	for _, pat := range s.NotAction {
 		if actionMatches(pat, action) {
 			return "", false
 		}
 	}
-	return action + " (NotAction)", true
+	return "not_action", true
 }
 
 // reach returns the candidates statement s covers through Resource or
@@ -850,6 +875,16 @@ func (s *Snapshot) Reader() (io.Reader, error) {
 // Evidence returns why field (e.g. "create_access_key") is open on asset.
 func (s *Snapshot) Evidence(assetID, field string) []Grant {
 	return s.evidence[assetID][field]
+}
+
+// Document returns a policy named in a Grant as plain JSON, decoded: the text
+// as captured, not edited or reordered. It is false for any other name.
+func (s *Snapshot) Document(policy string) (json.RawMessage, bool) {
+	text, ok := s.documents[policy]
+	if !ok {
+		return nil, false
+	}
+	return json.RawMessage(text), true
 }
 
 // Grants lists every grant with its control ID, sorted by asset, field and

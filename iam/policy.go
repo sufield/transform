@@ -67,6 +67,7 @@ func (s statement) services() []string {
 
 type document struct {
 	Statement []statement `json:"Statement"`
+	text      string      // the whole policy as captured, decoded: see parseDocument
 }
 
 // UnmarshalJSON accepts a Statement that is a single object as well as a list.
@@ -201,6 +202,7 @@ func parseDocument(text string) (document, error) {
 		}
 		text = dec
 	}
+	d.text = text
 	return d, json.Unmarshal([]byte(text), &d)
 }
 
