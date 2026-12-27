@@ -67,7 +67,7 @@ func (s statement) services() []string {
 
 type document struct {
 	Statement []statement `json:"Statement"`
-	text      string      // the whole policy as captured, decoded: see parseDocument
+	text      string      // the whole policy as captured, decoded: see decodeDocument
 }
 
 // UnmarshalJSON accepts a Statement that is a single object as well as a list.
@@ -189,18 +189,23 @@ func glob(p, s string) bool {
 	return i == len(p)
 }
 
-// parseDocument reads a policy document as captured. IAM APIs return
-// documents URL-encoded (GetAccountAuthorizationDetails, GetPolicyVersion);
-// Steampipe decodes them. Normalizing is the transform's job, so both forms
-// are accepted here and nowhere else.
+// decodeDocument returns a policy document as captured in plain JSON. IAM
+// APIs return documents URL-encoded (GetAccountAuthorizationDetails,
+// GetPolicyVersion); Steampipe decodes them. Normalizing is the transform's
+// job, so both forms are accepted here and nowhere else.
+func decodeDocument(text string) (string, error) {
+	if strings.HasPrefix(strings.TrimSpace(text), "%") {
+		return url.QueryUnescape(text)
+	}
+	return text, nil
+}
+
+// parseDocument reads a policy document as captured, in either form.
 func parseDocument(text string) (document, error) {
 	var d document
-	if strings.HasPrefix(strings.TrimSpace(text), "%") {
-		dec, err := url.QueryUnescape(text)
-		if err != nil {
-			return d, err
-		}
-		text = dec
+	text, err := decodeDocument(text)
+	if err != nil {
+		return d, err
 	}
 	d.text = text
 	return d, json.Unmarshal([]byte(text), &d)

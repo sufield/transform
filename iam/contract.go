@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -204,13 +203,9 @@ func checkStatementCounts(ctx context.Context, db *sql.DB, got map[string]polici
 		diff[k] = n
 	}
 	err := query(ctx, db, applyingPoliciesSQL, func(c []sql.NullString) error {
-		text := c[4].String
-		if strings.HasPrefix(strings.TrimSpace(text), "%") {
-			dec, err := url.QueryUnescape(text)
-			if err != nil {
-				return err
-			}
-			text = dec
+		text, err := decodeDocument(c[4].String)
+		if err != nil {
+			return err
 		}
 		var doc struct{ Statement any }
 		if err := json.Unmarshal([]byte(text), &doc); err != nil {

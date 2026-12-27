@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -195,10 +196,15 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 				// (indeterminate), so the gap must surface here instead
 				return outputError("%s: path %s (%s): no resolver for target %q", p.arn, path.PathfindingID, field, target)
 			}
-			if prev, done := esc[field].(map[string]any); done && prev["present"] == true && len(grants) == 0 {
-				return nil // two paths share a field (lambda-001, lambda-002): keep an open one
-			}
 			f := map[string]any{"present": len(grants) > 0}
+			if before := snap.evidence[p.arn][field]; len(before) > 0 {
+				// two paths share a field (lambda-001, lambda-002) and an earlier one is open
+				if len(grants) == 0 {
+					return nil
+				}
+				grants = joinGrants(before, grants)
+				f = esc[field].(map[string]any) // with the extra fields of the earlier path
+			}
 			if len(grants) > 0 {
 				f["granted_by"] = grants
 				for _, name := range extra {
@@ -236,6 +242,17 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 		})
 	}
 	return snap, nil
+}
+
+// joinGrants returns the grants of a and then of b, each once.
+func joinGrants(a, b []Grant) []Grant {
+	var out []Grant
+	for _, g := range slices.Concat(a, b) {
+		if !slices.ContainsFunc(out, func(o Grant) bool { return reflect.DeepEqual(o, g) }) {
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 // extraField computes a property a NOCONDITION control reads beside present.
