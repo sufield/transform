@@ -86,8 +86,9 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
   a condition: the grant stays, with `Resource:${aws:PrincipalTag/team}` in
   `undecided_conditions` (`Deny Resource:...` for a Deny, which doesn't block).
 - privesc2 is open when a non-default version of the caller's policy could give
-  more access: it has an Allow that no single Allow of the default covers, or
-  lacks a Deny that the default has. What can't be decided counts as more.
+  more access: it allows an action on a resource that no Allow of the default
+  covers, or lacks a Deny that the default has. What can't be decided counts as
+  more.
 - Transform refuses a policy that doesn't follow AWS's grammar, such as one with
   a misspelled or repeated key: it is an input error that names the policy.
 - `iam/policy.go` parses AWS policy JSON. S3, KMS and SQS policies use the

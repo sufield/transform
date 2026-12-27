@@ -34,27 +34,30 @@ func hasBroaderVersion(p principal, versions []policyVersion) bool {
 }
 
 // broader reports whether switching from def to other could give p more
-// access: other has an Allow that no single Allow of def covers, or def has a
-// Deny that no single Deny of other covers. What can't be decided counts as
-// broader, so a gap never reads as safe.
+// access: other allows something that def doesn't, or def denies something that
+// other doesn't. What can't be decided counts as broader, so a gap never reads
+// as safe.
 func broader(p principal, other, def document) bool {
 	return !coversAll(p, def, other, effectAllow) || !coversAll(p, other, def, effectDeny)
 }
 
-// coversAll reports whether each statement of b with this effect that applies
-// to something is covered by one statement of a: its actions, its resources,
-// and no Condition in a, or the same one.
+// coversAll reports whether a's statements with this effect cover b's. Each
+// action of b with each resource of it needs one statement of a that covers
+// both, with no Condition or the same one; another pair may have another.
 func coversAll(p principal, a, b document, e effect) bool {
 	for _, sb := range b.Statement {
-		actions, resources := actionsOfStatement(sb), resourcesOfStatement(sb, p)
-		if sb.Effect != e || actions.none() || resources.none() {
+		if sb.Effect != e {
 			continue
 		}
-		if !slices.ContainsFunc(a.Statement, func(sa statement) bool {
-			return sa.Effect == e && actionsOfStatement(sa).covers(actions) && resourcesOfStatement(sa, p).covers(resources) &&
-				(len(sa.Condition) == 0 || slices.Equal(conditionKeys(sa), conditionKeys(sb)))
-		}) {
-			return false
+		for _, action := range actionsOfStatement(sb).split() {
+			for _, resource := range resourcesOfStatement(sb, p).split() {
+				if !slices.ContainsFunc(a.Statement, func(sa statement) bool {
+					return sa.Effect == e && actionsOfStatement(sa).covers(action) && resourcesOfStatement(sa, p).covers(resource) &&
+						(len(sa.Condition) == 0 || slices.Equal(conditionKeys(sa), conditionKeys(sb)))
+				}) {
+					return false
+				}
+			}
 		}
 	}
 	return true
@@ -97,7 +100,18 @@ type patterns struct {
 	not  bool
 }
 
-func (a patterns) none() bool { return !a.not && len(a.list) == 0 }
+// split returns each pattern on its own. What a NotAction or NotResource
+// covers can't be split, and stays whole.
+func (a patterns) split() []patterns {
+	if a.not {
+		return []patterns{a}
+	}
+	var out []patterns
+	for _, p := range a.list {
+		out = append(out, patterns{list: []pattern{p}})
+	}
+	return out
+}
 
 // covers reports whether a has everything that b has, as far as one pattern
 // at a time can tell.

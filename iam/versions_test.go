@@ -109,6 +109,16 @@ func TestBroaderVersion(t *testing.T) {
 		{"another Condition", one(allow(`"Action":"*","Resource":"*",` + mfa)), one(allow(`"Action":"*","Resource":"*","Condition":{"Bool":{"aws:SecureTransport":"true"}}`)), true, true, false},
 		{"a variable in the Condition, Version differs", policyDoc("", allow(`"Action":"*","Resource":"*","Condition":{"StringEquals":{"aws:a":"${aws:username}"}}`)), one(allow(`"Action":"*","Resource":"*","Condition":{"StringEquals":{"aws:a":"${aws:username}"}}`)), true, true, false},
 
+		{"one Allow split by action", one(allow(`"Action":["s3:Get*","iam:GetUser"],"Resource":"*"`)), one(allow(`"Action":"s3:Get*","Resource":"*"`), allow(`"Action":"iam:GetUser","Resource":"*"`)), false, false, false},
+		{"one Allow split by resource", one(allow(`"Action":"s3:Get*","Resource":["x","y"]`)), one(allow(`"Action":"s3:Get*","Resource":"x"`), allow(`"Action":"s3:Get*","Resource":"y"`)), false, false, false},
+		{"one Allow split by both", one(allow(`"Action":["s3:Get*","s3:Put*"],"Resource":["x","y"]`)), one(allow(`"Action":["s3:Get*","s3:Put*"],"Resource":"x"`), allow(`"Action":"s3:Get*","Resource":"y"`), allow(`"Action":"s3:Put*","Resource":"y"`)), false, false, false},
+		{"one Deny split by both", one(all, deny(`"Action":["s3:Get*","s3:Put*"],"Resource":["x","y"]`)), one(all, deny(`"Action":["s3:Get*","s3:Put*"],"Resource":"x"`), deny(`"Action":"s3:Get*","Resource":"y"`), deny(`"Action":"s3:Put*","Resource":"y"`)), false, false, false},
+		{"A on x and B on y, both on both", one(allow(`"Action":"s3:Get*","Resource":"x"`), allow(`"Action":"s3:Put*","Resource":"y"`)), one(allow(`"Action":["s3:Get*","s3:Put*"],"Resource":["x","y"]`)), true, false, false},
+		{"a Deny of both on both, of A on x and B on y", one(all, deny(`"Action":["s3:Get*","s3:Put*"],"Resource":["x","y"]`)), one(all, deny(`"Action":"s3:Get*","Resource":"x"`), deny(`"Action":"s3:Put*","Resource":"y"`)), true, false, false},
+		{"one piece has a Condition", one(allow(`"Action":"s3:Get*","Resource":"*"`), allow(`"Action":"s3:Put*","Resource":"*",`+mfa)), one(allow(`"Action":["s3:Get*","s3:Put*"],"Resource":"*"`)), true, false, false},
+		{"one Allow with a Condition, split", one(allow(`"Action":["s3:Get*","s3:Put*"],"Resource":"*",` + mfa)), one(allow(`"Action":"s3:Get*","Resource":"*",`+mfa), allow(`"Action":"s3:Put*","Resource":"*",`+mfa)), false, false, false},
+		{"NotAction split by resource", one(allow(`"NotAction":"s3:*","Resource":["x","y"]`)), one(allow(`"NotAction":"s3:*","Resource":"x"`), allow(`"NotAction":"s3:*","Resource":"y"`)), false, false, false},
+		{"NotAction is not split", one(allow(`"NotAction":["s3:*","ec2:*"],"Resource":"*"`), allow(`"Action":"ec2:*","Resource":"*"`)), one(allow(`"NotAction":"s3:*","Resource":"*"`)), true, false, false}, // the same, but not decided
 		{"NotAction: fewer excluded", one(allow(`"NotAction":["iam:*","s3:*"],"Resource":"*"`)), one(allow(`"NotAction":"s3:Get*","Resource":"*"`)), true, false, false},
 		{"NotAction beside the action", one(allow(`"Action":["iam:Get*","ec2:RunInstances"],"Resource":"*"`)), one(allow(`"NotAction":["s3:*","iam:Create*"],"Resource":"*"`)), true, false, false},
 		{"NotAction overlaps the action", one(allow(`"NotAction":"iam:Create*","Resource":"*"`)), one(allow(`"Action":"iam:*","Resource":"*"`)), true, true, false},
