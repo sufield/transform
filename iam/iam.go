@@ -153,11 +153,11 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 		}
 	}
 	var bad transform.Violations
-	principals, err := loadPrincipals(ctx, db, meta.Source, bad.Add)
+	principals, err := loadPrincipals(ctx, db, meta.Source, &bad)
 	if err != nil {
 		return nil, err
 	}
-	acct, err := loadAccount(ctx, db, principals, bad.Add)
+	acct, err := loadAccount(ctx, db, principals, &bad)
 	if err != nil {
 		return nil, err
 	}
@@ -316,13 +316,13 @@ func assumeRole(p principal, a *account, accountID string) []Grant {
 			if !ok {
 				continue
 			}
-			for _, who := range st.awsPrincipals() {
+			for _, who := range st.Principal.AWS {
 				self := who == p.arn
 				account := who == root || who == accountID || who == "*"
-				if strings.EqualFold(st.Effect, "Deny") && (self || account) && len(undecided) == 0 {
+				if st.Effect == effectDeny && (self || account) && len(undecided) == 0 {
 					deny = true
 				}
-				if !strings.EqualFold(st.Effect, "Allow") {
+				if st.Effect != effectAllow {
 					continue
 				}
 				g := Grant{Policy: "trust:" + role, Statement: statementID(st, i), StatementIndex: i, Match: match, Action: action, Targets: []string{role}, UndecidedConditions: undecided, reach: true}
@@ -338,7 +338,7 @@ func assumeRole(p principal, a *account, accountID string) []Grant {
 		var identity []Grant
 		for _, pol := range p.policies {
 			for i, st := range pol.Doc.Statement {
-				if !strings.EqualFold(st.Effect, "Allow") {
+				if st.Effect != effectAllow {
 					continue
 				}
 				match, ok := allows(st, action)
@@ -443,7 +443,7 @@ func evaluate(p principal, actions []string, candidates []string, latent func(st
 		var g []Grant
 		for _, pol := range p.policies {
 			for i, s := range pol.Doc.Statement {
-				if !strings.EqualFold(s.Effect, "Allow") {
+				if s.Effect != effectAllow {
 					continue
 				}
 				match, ok := allows(s, action)
@@ -691,8 +691,8 @@ const noDefaultVersionSQL = `SELECT policy_arn FROM iam_policy_version GROUP BY 
 const trustSQL = `SELECT arn, assume_role_policy FROM iam_role ORDER BY arn`
 
 // loadPrincipals reads every user and role with the rows SQL joins to it.
-// A bad row is passed to fail and loading goes on, so every fault is found.
-func loadPrincipals(ctx context.Context, db *sql.DB, source string, fail func(code, format string, a ...any)) ([]principal, error) {
+// A bad row is added to bad and loading goes on, so every fault is found.
+func loadPrincipals(ctx context.Context, db *sql.DB, source string, bad *transform.Violations) ([]principal, error) {
 	var out []principal
 	index := map[string]int{}
 	err := query(ctx, db, principalsSQL, func(cols []sql.NullString) error {
@@ -706,15 +706,14 @@ func loadPrincipals(ctx context.Context, db *sql.DB, source string, fail func(co
 	err = query(ctx, db, policiesSQL, func(cols []sql.NullString) error {
 		owner, source, doc := cols[0].String, cols[1].String, cols[2]
 		if !doc.Valid {
-			fail(codePolicyNotInInput, "%s: policy %s not in snapshot", owner, source)
+			bad.Add(codePolicyNotInInput, "%s: policy %s not in snapshot", owner, source)
 			return nil
 		}
-		d, err := parseDocument(doc.String)
-		if err != nil {
-			fail(codeDocumentInvalid, "%s policy %s: %v", owner, source, err)
+		d, faults := parseDocument(owner+" policy "+source, doc.String, false)
+		if faults != nil {
+			*bad = append(*bad, faults...)
 			return nil
 		}
-		checkStatements(d, false, owner+" policy "+source, fail)
 		p := &out[index[owner]]
 		p.policies = append(p.policies, policy{Source: source, Doc: d, id: cols[3].String, list: cols[4].String, group: cols[5].String})
 		return nil
@@ -723,7 +722,7 @@ func loadPrincipals(ctx context.Context, db *sql.DB, source string, fail func(co
 		return nil, err
 	}
 	err = query(ctx, db, missingGroupsSQL, func(c []sql.NullString) error {
-		fail(codeGroupNotInInput, "%s: group %s not in snapshot", c[0].String, c[1].String)
+		bad.Add(codeGroupNotInInput, "%s: group %s not in snapshot", c[0].String, c[1].String)
 		return nil
 	})
 	if err != nil {
@@ -731,7 +730,7 @@ func loadPrincipals(ctx context.Context, db *sql.DB, source string, fail func(co
 	}
 	err = query(ctx, db, cutListsSQL, func(c []sql.NullString) error {
 		if n, _ := strconv.Atoi(c[2].String); n >= maxOnePage && source != SourceGAAD { // NULL: none
-			fail(codeListMayBeCut, "%s %s has %d entries: capture reads only the first page of %d, so the list may be cut", c[0].String, c[1].String, n, maxOnePage)
+			bad.Add(codeListMayBeCut, "%s %s has %d entries: capture reads only the first page of %d, so the list may be cut", c[0].String, c[1].String, n, maxOnePage)
 		}
 		return nil
 	})
@@ -741,15 +740,14 @@ func loadPrincipals(ctx context.Context, db *sql.DB, source string, fail func(co
 	err = query(ctx, db, boundarySQL, func(cols []sql.NullString) error {
 		owner, arn, doc := cols[0].String, cols[1].String, cols[2]
 		if !doc.Valid {
-			fail(codePolicyNotInInput, "%s: permissions boundary %s not in snapshot", owner, arn)
+			bad.Add(codePolicyNotInInput, "%s: permissions boundary %s not in snapshot", owner, arn)
 			return nil
 		}
-		d, err := parseDocument(doc.String)
-		if err != nil {
-			fail(codeDocumentInvalid, "%s boundary %s: %v", owner, arn, err)
+		d, faults := parseDocument(owner+" boundary "+arn, doc.String, false)
+		if faults != nil {
+			*bad = append(*bad, faults...)
 			return nil
 		}
-		checkStatements(d, false, owner+" boundary "+arn, fail)
 		out[index[owner]].boundary = &d
 		return nil
 	})
@@ -774,8 +772,8 @@ func loadPrincipals(ctx context.Context, db *sql.DB, source string, fail func(co
 			p.ownPolicies[arn] = nil // attached, but the snapshot has no versions
 			return nil
 		}
-		d, err := parseDocument(c[4].String)
-		if !c[4].Valid || err != nil {
+		d, faults := parseDocument(arn, c[4].String, false)
+		if faults != nil {
 			return nil // versionsSQL reports it, once
 		}
 		p.ownPolicies[arn] = append(p.ownPolicies[arn], policyVersion{id: c[2].String, isDefault: c[3].String == "1", doc: d})
@@ -786,7 +784,7 @@ func loadPrincipals(ctx context.Context, db *sql.DB, source string, fail func(co
 
 // loadAccount reads what the resolvers need beyond the principals. Each
 // query reads one table; nothing here combines tables.
-func loadAccount(ctx context.Context, db *sql.DB, principals []principal, fail func(code, format string, a ...any)) (*account, error) {
+func loadAccount(ctx context.Context, db *sql.DB, principals []principal, bad *transform.Violations) (*account, error) {
 	a := &account{trustedBy: map[string][]string{}}
 	for _, p := range principals {
 		if p.kind == "user" {
@@ -804,11 +802,9 @@ func loadAccount(ctx context.Context, db *sql.DB, principals []principal, fail f
 	err := query(ctx, db, versionsSQL, func(c []sql.NullString) error {
 		label := "policy " + c[0].String + " version " + c[1].String
 		if !c[2].Valid {
-			fail(codeDocumentInvalid, "%s: no document", label)
-		} else if d, err := parseDocument(c[2].String); err != nil {
-			fail(codeDocumentInvalid, "%s: %v", label, err)
-		} else {
-			checkStatements(d, false, label, fail)
+			bad.Add(codeDocumentInvalid, "%s: no document", label)
+		} else if _, faults := parseDocument(label, c[2].String, false); faults != nil {
+			*bad = append(*bad, faults...)
 		}
 		return nil
 	})
@@ -816,7 +812,7 @@ func loadAccount(ctx context.Context, db *sql.DB, principals []principal, fail f
 		return nil, err
 	}
 	err = query(ctx, db, noDefaultVersionSQL, func(c []sql.NullString) error {
-		fail(codeDefaultMissing, "policy %s has versions but none is the default", c[0].String)
+		bad.Add(codeDefaultMissing, "policy %s has versions but none is the default", c[0].String)
 		return nil
 	})
 	if err != nil {
@@ -826,24 +822,23 @@ func loadAccount(ctx context.Context, db *sql.DB, principals []principal, fail f
 	err = query(ctx, db, trustSQL, func(c []sql.NullString) error {
 		r := roleRow{arn: c[0].String}
 		if c[1].Valid {
-			d, err := parseDocument(c[1].String)
-			if err != nil {
-				fail(codeDocumentInvalid, "%s trust policy: %v", r.arn, err)
+			d, faults := parseDocument(r.arn+" trust policy", c[1].String, true)
+			if faults != nil {
+				*bad = append(*bad, faults...)
 				return nil
 			}
-			checkStatements(d, true, r.arn+" trust policy", fail)
 			r.trust = d
 		} // no trust policy: no one may assume it
 		a.roleTrust = append(a.roleTrust, r)
 		seen := map[string]bool{}
 		for _, st := range r.trust.Statement {
-			if !strings.EqualFold(st.Effect, "Allow") {
+			if st.Effect != effectAllow {
 				continue
 			}
 			if _, ok := allows(st, "sts:AssumeRole"); !ok {
 				continue
 			}
-			for _, svc := range st.services() {
+			for _, svc := range st.Principal.Service {
 				if !seen[svc] {
 					seen[svc] = true
 					a.trustedBy[svc] = append(a.trustedBy[svc], r.arn)

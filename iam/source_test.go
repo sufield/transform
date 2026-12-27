@@ -84,7 +84,7 @@ func TestBadSourceIsInputError(t *testing.T) {
 func TestLongListsAllowedOnlyFromGAAD(t *testing.T) {
 	inline := make([]string, 100)
 	for i := range inline {
-		inline[i] = fmt.Sprintf(`{"PolicyName":"p%d","PolicyDocument":{}}`, i)
+		inline[i] = fmt.Sprintf(`{"PolicyName":"p%d","PolicyDocument":{"Statement":[]}}`, i)
 	}
 	for set, ok := range map[string]bool{
 		`source = 'gaad', complete = 1`:      true,

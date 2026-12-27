@@ -1,7 +1,9 @@
 package iam
 
 import (
+	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"slices"
 	"strings"
 	"time"
@@ -40,8 +42,8 @@ func decideDate(op, key string, raw json.RawMessage, now time.Time) (holds, deci
 	if !dateKeys[strings.ToLower(key)] {
 		return false, false
 	}
-	var vals strs
-	if json.Unmarshal(raw, &vals) != nil {
+	vals, err := oneOrMany[string](jsontext.NewDecoder(bytes.NewReader(raw)), `"`)
+	if err != nil {
 		return false, false
 	}
 	cmp := map[string]func(t time.Time) bool{
@@ -79,7 +81,7 @@ func denied(p principal, action, resource string, now time.Time) (bool, []string
 	}
 	for _, d := range docs {
 		for _, s := range d.Statement {
-			if !strings.EqualFold(s.Effect, "Deny") {
+			if s.Effect != effectDeny {
 				continue
 			}
 			if _, ok := allows(s, action); !ok || len(reach(s, p, []string{resource})) == 0 {
@@ -108,7 +110,7 @@ func boundaryAllows(p principal, action, resource string, now time.Time) bool {
 		return true
 	}
 	for _, s := range p.boundary.Statement {
-		if !strings.EqualFold(s.Effect, "Allow") {
+		if s.Effect != effectAllow {
 			continue
 		}
 		if _, ok := allows(s, action); !ok || len(reach(s, p, []string{resource})) == 0 {
@@ -136,7 +138,7 @@ func permitted(p principal, action, resource string, now time.Time) (bool, []str
 func isAdmin(p principal, now time.Time) bool {
 	full := func(d document) bool {
 		for _, s := range d.Statement {
-			if strings.EqualFold(s.Effect, "Allow") && slices.Contains(s.Action, "*") && slices.Contains(s.Resource, "*") {
+			if s.Effect == effectAllow && slices.Contains(s.Action, "*") && slices.Contains(s.Resource, "*") {
 				if ok, und := applies(s, now); ok && len(und) == 0 {
 					return true
 				}
@@ -147,7 +149,7 @@ func isAdmin(p principal, now time.Time) bool {
 	admin := false
 	for _, pol := range p.policies {
 		for _, s := range pol.Doc.Statement {
-			if strings.EqualFold(s.Effect, "Deny") {
+			if s.Effect == effectDeny {
 				return false
 			}
 		}

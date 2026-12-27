@@ -2,94 +2,129 @@ package iam
 
 import (
 	"cmp"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sufield/transform"
 )
 
-// strs is an IAM policy element that may be one string or a list.
+// oneOrMany reads one value or a list of them, each of one of the JSON kinds
+// (a jsontext.Kind per character). The list is empty, never nil, for [].
+func oneOrMany[T any](dec *jsontext.Decoder, kinds string) ([]T, error) {
+	list, many := []T{}, dec.PeekKind() == '['
+	if many {
+		if _, err := dec.ReadToken(); err != nil {
+			return nil, err
+		}
+	}
+	for !many || dec.PeekKind() != ']' {
+		if k := dec.PeekKind(); k != jsontext.KindInvalid && !strings.ContainsRune(kinds, rune(k)) {
+			return nil, fmt.Errorf("%v is not allowed here", k)
+		}
+		var v T
+		if err := json.UnmarshalDecode(dec, &v); err != nil {
+			return nil, err
+		}
+		if list = append(list, v); !many {
+			return list, nil
+		}
+	}
+	_, err := dec.ReadToken()
+	return list, err
+}
+
+// strs is an IAM policy element that may be one string or a list. In a parsed
+// document it is empty only when the policy does not have it.
 type strs []string
 
-func (s *strs) UnmarshalJSON(b []byte) error {
-	var one string
-	if json.Unmarshal(b, &one) == nil {
-		*s = strs{one}
-		return nil
+func (s *strs) UnmarshalJSONFrom(dec *jsontext.Decoder) (err error) {
+	if *s, err = oneOrMany[string](dec, `"`); err == nil && len(*s) == 0 {
+		return errors.New("empty list")
 	}
-	var many []string
-	if err := json.Unmarshal(b, &many); err != nil {
-		return err
+	return err
+}
+
+// condition is operator -> key -> values: each operator's keys as captured.
+type condition map[string]jsontext.Value
+
+type conditionValues []any
+
+func (c *conditionValues) UnmarshalJSONFrom(dec *jsontext.Decoder) (err error) {
+	*c, err = oneOrMany[any](dec, `"tf0`)
+	return err
+}
+
+func (c *condition) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	null := dec.PeekKind() == 'n'
+	if err := json.UnmarshalDecode(dec, (*map[string]jsontext.Value)(c)); err != nil || null {
+		return cmp.Or(err, errors.New("null is not allowed here"))
 	}
-	*s = many
+	for _, op := range slices.Sorted(maps.Keys(*c)) {
+		var keys map[string]conditionValues
+		if err := json.Unmarshal((*c)[op], &keys); err != nil || keys == nil {
+			return fmt.Errorf("%s is not key -> value: %w", op, cmp.Or(err, errors.New("null")))
+		}
+	}
 	return nil
 }
 
-type statement struct {
-	Sid          string                     `json:"Sid"`
-	Effect       string                     `json:"Effect"`
-	Action       strs                       `json:"Action"`
-	NotAction    strs                       `json:"NotAction"`
-	Resource     strs                       `json:"Resource"`
-	NotResource  strs                       `json:"NotResource"`
-	Condition    map[string]json.RawMessage `json:"Condition"`
-	Principal    json.RawMessage            `json:"Principal"`
-	NotPrincipal json.RawMessage            `json:"NotPrincipal"`
-}
+// principals is who a trust statement names; Principal "*" counts as AWS "*".
+type principals struct{ AWS, Service, Federated, CanonicalUser strs }
 
-// awsPrincipals returns the AWS principals a trust statement names;
-// Principal "*" counts as ["*"].
-func (s statement) awsPrincipals() []string {
-	var star string
-	if json.Unmarshal(s.Principal, &star) == nil {
-		return []string{star}
-	}
-	var p struct {
-		AWS strs `json:"AWS"`
-	}
-	if json.Unmarshal(s.Principal, &p) != nil {
-		return nil
-	}
-	return p.AWS
-}
-
-// services returns the service principals a trust statement names.
-func (s statement) services() []string {
-	var p struct {
-		Service strs `json:"Service"`
-	}
-	if json.Unmarshal(s.Principal, &p) != nil {
-		return nil
-	}
-	return p.Service
-}
-
-type document struct {
-	Statement []statement `json:"Statement"`
-	text      string      // the whole policy as captured, decoded: see decodeDocument
-}
-
-// UnmarshalJSON accepts a Statement that is a single object as well as a list.
-func (d *document) UnmarshalJSON(b []byte) error {
-	var raw struct {
-		Statement json.RawMessage `json:"Statement"`
-	}
-	if err := json.Unmarshal(b, &raw); err != nil {
-		return err
-	}
-	if len(raw.Statement) == 0 || string(raw.Statement) == "null" {
-		return nil // a policy with no statements grants nothing
-	}
-	if raw.Statement[0] == '{' {
-		var one statement
-		if err := json.Unmarshal(raw.Statement, &one); err != nil {
-			return err
+func (p *principals) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if dec.PeekKind() == '"' {
+		if err := json.UnmarshalDecode(dec, &p.AWS); err != nil || p.AWS[0] != "*" {
+			return cmp.Or(err, errors.New(`neither "*" nor an object`))
 		}
-		d.Statement = []statement{one}
 		return nil
 	}
-	return json.Unmarshal(raw.Statement, &d.Statement)
+	type object principals // without this method
+	if err := json.UnmarshalDecode(dec, (*object)(p)); err != nil || p.count() == 0 {
+		return cmp.Or(err, errors.New("names nobody"))
+	}
+	return nil
+}
+
+func (p principals) count() int {
+	return len(p.AWS) + len(p.Service) + len(p.Federated) + len(p.CanonicalUser)
+}
+
+// effect is effectAllow or effectDeny in every parsed document.
+type effect string
+
+const (
+	effectAllow effect = "Allow"
+	effectDeny  effect = "Deny"
+)
+
+type statement struct {
+	Sid                     string
+	Effect                  effect
+	Action, NotAction       strs
+	Resource, NotResource   strs
+	Condition               condition
+	Principal, NotPrincipal principals
+}
+
+type statements []statement
+
+func (s *statements) UnmarshalJSONFrom(dec *jsontext.Decoder) (err error) {
+	*s, err = oneOrMany[statement](dec, "{")
+	return err
+}
+
+// document is a policy that follows AWS's grammar: see parseDocument.
+type document struct {
+	Version, Id string
+	Statement   statements
+	text        string // the whole policy as captured, decoded: see decodeDocument
 }
 
 // policy is one policy document as it applies to a principal.
@@ -104,13 +139,13 @@ type policy struct {
 // statementOut is a statement as the snapshot carries it: whole, with a
 // field left out when the policy does not have it.
 type statementOut struct {
-	Sid         string                     `json:"Sid,omitempty"`
-	Effect      string                     `json:"Effect"`
-	Action      strs                       `json:"Action,omitempty"`
-	NotAction   strs                       `json:"NotAction,omitempty"`
-	Resource    strs                       `json:"Resource,omitempty"`
-	NotResource strs                       `json:"NotResource,omitempty"`
-	Condition   map[string]json.RawMessage `json:"Condition,omitempty"`
+	Sid         string    `json:"Sid,omitempty"`
+	Effect      effect    `json:"Effect"`
+	Action      strs      `json:"Action,omitempty"`
+	NotAction   strs      `json:"NotAction,omitempty"`
+	Resource    strs      `json:"Resource,omitempty"`
+	NotResource strs      `json:"NotResource,omitempty"`
+	Condition   condition `json:"Condition,omitempty"`
 }
 
 // policyLists is identity.policies: has_admin_access and every statement
@@ -126,11 +161,7 @@ func policyLists(p principal, admin bool) map[string]any {
 	for _, pol := range sorted {
 		stmts := make([]statementOut, 0, len(pol.Doc.Statement))
 		for _, s := range pol.Doc.Statement {
-			effect := "Deny"
-			if strings.EqualFold(s.Effect, "Allow") {
-				effect = "Allow"
-			}
-			stmts = append(stmts, statementOut{Sid: s.Sid, Effect: effect, Action: s.Action, NotAction: s.NotAction,
+			stmts = append(stmts, statementOut{Sid: s.Sid, Effect: s.Effect, Action: s.Action, NotAction: s.NotAction,
 				Resource: s.Resource, NotResource: s.NotResource, Condition: s.Condition})
 		}
 		entry := map[string]any{"name": pol.id, "statements": stmts}
@@ -200,36 +231,54 @@ func decodeDocument(text string) (string, error) {
 	return text, nil
 }
 
-// parseDocument reads a policy document as captured, in either form.
-func parseDocument(text string) (document, error) {
-	var d document
+// parseDocument reads a policy document as captured, in either form: the only
+// way to get one. It refuses what does not follow AWS's grammar, as an identity
+// policy or (trust) as a role's trust policy, and returns each fault with its
+// code. label names the policy.
+func parseDocument(label, text string, trust bool) (document, transform.Violations) {
+	var bad transform.Violations
+	d := document{Version: "2008-10-17"} // what AWS assumes without one
 	text, err := decodeDocument(text)
+	if err == nil {
+		err = json.Unmarshal([]byte(text), &d, json.RejectUnknownMembers(true))
+	}
 	if err != nil {
-		return d, err
+		bad.Add(codeDocumentInvalid, "%s: %v", label, err)
+		return document{}, bad
 	}
 	d.text = text
-	return d, json.Unmarshal([]byte(text), &d)
-}
-
-// checkStatements applies the spec's statement rules to one document, as
-// identity policy or (trust) as role trust policy, and reports each broken
-// rule through fail with its code. label names the document.
-func checkStatements(d document, trust bool, label string, fail func(code, format string, a ...any)) {
-	empty := func(r json.RawMessage) bool { return len(r) == 0 || string(r) == "null" }
+	if d.Version != "2008-10-17" && d.Version != "2012-10-17" {
+		bad.Add(codeDocumentInvalid, "%s: Version %q is not 2012-10-17 or 2008-10-17", label, d.Version)
+	}
+	if d.Statement == nil {
+		bad.Add(codeDocumentInvalid, "%s: no Statement", label)
+	}
 	for i, st := range d.Statement {
-		id := statementID(st, i)
-		if !strings.EqualFold(st.Effect, "Allow") && !strings.EqualFold(st.Effect, "Deny") {
-			fail(codeStatementEffect, "%s statement %s: Effect %q is not Allow or Deny", label, id, st.Effect)
+		fail := func(code, format string, a ...any) {
+			bad.Add(code, "%s statement %s: "+format, append([]any{label, statementID(st, i)}, a...)...)
 		}
-		if len(st.Action) == 0 && len(st.NotAction) == 0 {
-			fail(codeStatementNoAction, "%s statement %s: no Action or NotAction", label, id)
-		}
-		if trust {
-			if empty(st.Principal) && empty(st.NotPrincipal) {
-				fail(codeStatementNoPrincipal, "%s statement %s: no Principal or NotPrincipal", label, id)
+		one := func(key string, n, not int, none string) {
+			if n == 0 && not == 0 {
+				fail(none, "no %s or Not%s", key, key)
+			} else if n > 0 && not > 0 {
+				fail(codeDocumentInvalid, "both %s and Not%s", key, key)
 			}
-		} else if len(st.Resource) == 0 && len(st.NotResource) == 0 {
-			fail(codeStatementNoResource, "%s statement %s: no Resource or NotResource", label, id)
+		}
+		if st.Effect != effectAllow && st.Effect != effectDeny {
+			fail(codeStatementEffect, "Effect %q is not Allow or Deny", st.Effect)
+		}
+		one("Action", len(st.Action), len(st.NotAction), codeStatementNoAction)
+		if trust {
+			one("Principal", st.Principal.count(), st.NotPrincipal.count(), codeStatementNoPrincipal)
+			continue
+		}
+		one("Resource", len(st.Resource), len(st.NotResource), codeStatementNoResource)
+		if st.Principal.count()+st.NotPrincipal.count() > 0 {
+			fail(codeDocumentInvalid, "Principal or NotPrincipal in an identity policy")
 		}
 	}
+	if bad != nil {
+		return document{}, bad
+	}
+	return d, nil
 }

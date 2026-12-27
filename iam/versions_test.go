@@ -57,9 +57,9 @@ func TestSetDefaultWithoutBroaderVersion(t *testing.T) {
 
 func TestBroader(t *testing.T) {
 	doc := func(s string) document {
-		d, err := parseDocument(s)
-		if err != nil {
-			t.Fatal(err)
+		d, faults := parseDocument("p", s, false)
+		if faults != nil {
+			t.Fatal(faults)
 		}
 		return d
 	}

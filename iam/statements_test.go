@@ -50,8 +50,8 @@ func jsonValue(t *testing.T, s string) any {
 func TestPolicyListsAreComplete(t *testing.T) {
 	db := newDB(t)
 	exec(t, db, `INSERT INTO iam_policy VALUES (?, 'z', ?), (?, 'a', ?)`,
-		acct+"policy/z", `{"Statement":[{"Sid":"Second","Effect":"deny","NotAction":"IAM:Get*","NotResource":["arn:B","arn:a"],"Condition":{"StringEquals":{"aws:RequestedRegion":["b","a"]}}},{"Sid":"First","Effect":"Allow","Action":["s3:Z","s3:A"],"Resource":"*"}]}`,
-		acct+"policy/a", `{}`)
+		acct+"policy/z", `{"Statement":[{"Sid":"Second","Effect":"Deny","NotAction":"IAM:Get*","NotResource":["arn:B","arn:a"],"Condition":{"StringEquals":{"aws:RequestedRegion":["b","a"]}}},{"Sid":"First","Effect":"Allow","Action":["s3:Z","s3:A"],"Resource":"*"}]}`,
+		acct+"policy/a", `{"Statement":[]}`)
 	exec(t, db, `INSERT INTO iam_group (arn, name, inline_policies, attached_policy_arns) VALUES (?, 'ops', ?, ?)`, acct+"group/ops",
 		`[{"PolicyName":"y","PolicyDocument":{"Statement":{"Effect":"Allow","Action":"s3:Get*","Resource":"arn:aws:s3:::${aws:username}"}}}]`, `["`+acct+`policy/a"]`)
 	exec(t, db, `INSERT INTO iam_user (arn, name, groups, inline_policies, attached_policy_arns) VALUES (?, 'u', ?, ?, ?)`, acct+"user/u",
@@ -158,7 +158,7 @@ func TestCutListsAndMissingGroupAreInputErrors(t *testing.T) {
 		}
 		return "[" + strings.Join(out, ",") + "]"
 	}
-	inline := `{"PolicyName":"p%d","PolicyDocument":{}}`
+	inline := `{"PolicyName":"p%d","PolicyDocument":{"Statement":[]}}`
 	for _, n := range []int{99, 100} {
 		db := newDB(t)
 		for i := range n {

@@ -144,35 +144,20 @@ SELECT principal, CASE grp WHEN '' THEN 'attached_policies' ELSE 'group_policies
   FROM holder, json_each(attached) a JOIN iam_policy pol ON pol.arn = a.value`
 
 // canonicalStatement is a statement's JSON with one spelling: its known
-// fields, list fields as lists, Effect as Allow or Deny. It reads plain maps,
-// not the statement type, so a field the type loses still counts.
+// fields, list fields as lists. It reads plain maps, not the statement type,
+// so a field the type loses still counts.
 func canonicalStatement(raw any) string {
 	in, _ := raw.(map[string]any)
 	out := map[string]any{}
-	for key, v := range in {
-		for _, known := range []string{"Sid", "Effect", "Action", "NotAction", "Resource", "NotResource", "Condition"} {
-			if !strings.EqualFold(key, known) {
-				continue
-			}
-			s, isString := v.(string)
-			switch {
-			case v == nil || v == "":
-				continue
-			case known == "Effect" && strings.EqualFold(s, "Allow"):
-				v = "Allow"
-			case known == "Effect" && strings.EqualFold(s, "Deny"):
-				v = "Deny"
-			case known != "Effect" && known != "Sid" && isString:
-				v = []any{s}
-			}
-			if l, ok := v.([]any); ok && len(l) == 0 {
-				continue
-			}
-			if m, ok := v.(map[string]any); ok && len(m) == 0 {
-				continue
-			}
-			out[known] = v
+	for _, key := range []string{"Sid", "Effect", "Action", "NotAction", "Resource", "NotResource", "Condition"} {
+		v, ok := in[key]
+		if m, isMap := v.(map[string]any); !ok || v == "" || isMap && len(m) == 0 {
+			continue // the output leaves an empty field out
 		}
+		if s, isString := v.(string); isString && key != "Effect" && key != "Sid" {
+			v = []any{s}
+		}
+		out[key] = v
 	}
 	b, _ := json.Marshal(out) // maps of decoded JSON do not fail
 	return string(b)

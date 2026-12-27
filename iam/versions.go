@@ -1,7 +1,5 @@
 package iam
 
-import "strings"
-
 type policyVersion struct {
 	id        string
 	isDefault bool
@@ -37,7 +35,7 @@ func hasBroaderVersion(versions []policyVersion) bool {
 func broader(other, def document) bool {
 	covered := func(pattern string) bool {
 		for _, st := range def.Statement {
-			if strings.EqualFold(st.Effect, "Allow") {
+			if st.Effect == effectAllow {
 				if _, ok := allows(st, pattern); ok {
 					return true
 				}
@@ -46,7 +44,7 @@ func broader(other, def document) bool {
 		return false
 	}
 	for _, st := range other.Statement {
-		if !strings.EqualFold(st.Effect, "Allow") {
+		if st.Effect != effectAllow {
 			continue
 		}
 		pats := st.Action

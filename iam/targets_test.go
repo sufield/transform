@@ -29,7 +29,7 @@ func member(t *testing.T, db *sql.DB, userARN string, groupARNs ...string) {
 func role(t *testing.T, db *sql.DB, name string, attached ...string) string {
 	arn := acct + "role/" + name
 	a, _ := json.Marshal(attached)
-	exec(t, db, `INSERT INTO iam_role (arn, name, assume_role_policy, attached_policy_arns) VALUES (?, ?, '{}', ?)`, arn, name, string(a))
+	exec(t, db, `INSERT INTO iam_role (arn, name, assume_role_policy, attached_policy_arns) VALUES (?, ?, '{"Statement":[]}', ?)`, arn, name, string(a))
 	return arn
 }
 

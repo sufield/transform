@@ -148,7 +148,7 @@ func TestReaderWritesObsEnvelope(t *testing.T) {
 	db := newDB(t)
 	pol := managed(t, db, "p4", `{"Statement":[{"Action":"iam:CreateAccessKey","Effect":"Allow","Resource":"*"}]}`)
 	attacker := user(t, db, "attacker", pol)
-	exec(t, db, `INSERT INTO iam_role (arn, name, assume_role_policy) VALUES (?, 'r', '{}')`, acct+"role/r")
+	exec(t, db, `INSERT INTO iam_role (arn, name, assume_role_policy) VALUES (?, 'r', '{"Statement":[]}')`, acct+"role/r")
 	r, err := run(t, db).Reader()
 	if err != nil {
 		t.Fatal(err)
@@ -224,15 +224,6 @@ func TestGeneratedByKeys(t *testing.T) {
 	}
 	if env.GeneratedBy["collected_by"] != acct+"user/collector" {
 		t.Errorf("collected_by = %v, want the collector", env.GeneratedBy["collected_by"])
-	}
-}
-
-func TestPolicyWithoutStatementsGrantsNothing(t *testing.T) {
-	for _, doc := range []string{`{}`, `{"Statement":null}`, `{"Statement":[]}`} {
-		var d document
-		if err := json.Unmarshal([]byte(doc), &d); err != nil || len(d.Statement) != 0 {
-			t.Errorf("%s: %v, %d statements", doc, err, len(d.Statement))
-		}
 	}
 }
 

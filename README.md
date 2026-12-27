@@ -80,6 +80,8 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
   (the app's `contract/` package).
 - `iam/not_collected.json`: escalation fields Stave's controls read that the
   catalog does not produce, each with a reason.
+- Transform refuses a policy that doesn't follow AWS's grammar, such as one with
+  a misspelled or repeated key: it is an input error that names the policy.
 - `iam/policy.go` parses AWS policy JSON. S3, KMS and SQS policies use the
   same grammar: lift it into a shared package when a second service needs it.
 
