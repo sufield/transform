@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -115,6 +116,7 @@ type statement struct {
 	Resource, NotResource   strs
 	Condition               condition
 	Principal, NotPrincipal principals
+	variables               bool // the policy's Version has variables: see readVariables
 }
 
 // idle reports an identity statement that applies to nothing, because its
@@ -230,6 +232,40 @@ func glob(p, s string) bool {
 	return i == len(p)
 }
 
+// variable is ${name} or ${name, 'default'}.
+var variable = regexp.MustCompile(`(?s)\$\{(.*?)(?:, *'([^']*)')?\}`)
+
+// plain hides * and ? in text that is not a pattern, so that glob compares
+// them as any other character. Both sides of a comparison need it.
+var plain = strings.NewReplacer("*", "\x01", "?", "\x02")
+
+// readVariables returns a Resource pattern of s for glob, its variables
+// replaced as AWS does for p. A variable whose value the snapshot can't tell
+// becomes a *, and is in unknown as "Resource:${...}". It is false when a
+// variable has no value: such a pattern matches nothing.
+func readVariables(s statement, p principal, pattern string) (read string, unknown []string, ok bool) {
+	if !s.variables || !strings.Contains(pattern, "${") {
+		return pattern, nil, true
+	}
+	ok = true
+	read = variable.ReplaceAllStringFunc(pattern, func(v string) string {
+		m := variable.FindStringSubmatch(v)
+		name, value, hasDefault := strings.ToLower(m[1]), m[2], strings.HasSuffix(v, "'}")
+		switch {
+		case name == "*" || name == "?" || name == "$":
+			return plain.Replace(name)
+		case name == "aws:username" && p.kind == "user":
+			return plain.Replace(p.name)
+		case name == "aws:username" && !strings.ContainsAny(value, "*?"): // AWS doesn't say if those are wildcards in a default
+			ok = ok && hasDefault
+			return value
+		}
+		unknown = append(unknown, "Resource:"+v)
+		return "*"
+	})
+	return read, unknown, ok
+}
+
 // decodeDocument returns a policy document as captured in plain JSON. IAM
 // APIs return documents URL-encoded (GetAccountAuthorizationDetails,
 // GetPolicyVersion); Steampipe decodes them. Normalizing is the transform's
@@ -264,6 +300,7 @@ func parseDocument(label, text string, trust bool) (document, transform.Violatio
 		bad.Add(codeDocumentInvalid, "%s: no Statement", label)
 	}
 	for i, st := range d.Statement {
+		d.Statement[i].variables = d.Version == "2012-10-17"
 		fail := func(code, format string, a ...any) {
 			bad.Add(code, "%s statement %s: "+format, append([]any{label, statementID(st, i)}, a...)...)
 		}

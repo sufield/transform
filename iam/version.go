@@ -7,7 +7,7 @@ import (
 
 // release is raised by hand when the transform's output changes for a
 // reason paths.json does not show (a rule in the code, the JSON layout).
-const release = "6" // 2: identity.policies carries every statement; 3: granted_by has the grants of every open path of a field; 4: a policy that does not follow AWS's grammar is an input error; 5: paths in the partitions aws-us-gov and aws-cn; 6: an empty Action or Resource is kept, as an empty list
+const release = "7" // 2: identity.policies carries every statement; 3: granted_by has the grants of every open path of a field; 4: a policy that does not follow AWS's grammar is an input error; 5: paths in the partitions aws-us-gov and aws-cn; 6: an empty Action or Resource is kept, as an empty list; 7: policy variables are read as AWS does
 
 // Version names this build of the transform: the release, a "+", and the
 // first 12 hex digits of the SHA-256 of the embedded paths.json, so a

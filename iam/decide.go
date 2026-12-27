@@ -68,8 +68,8 @@ func decideDate(op, key string, raw json.RawMessage, now time.Time) (holds, deci
 }
 
 // denied reports whether an explicit Deny in p's policies or its boundary
-// blocks action on resource. A Deny whose condition the snapshot cannot
-// settle does not block; its keys come back as "Deny op:key".
+// blocks action on resource. A Deny whose condition or policy variable the
+// snapshot cannot settle does not block; it comes back as "Deny op:key".
 func denied(p principal, action, resource string, now time.Time) (bool, []string) {
 	var undecided []string
 	docs := make([]document, 0, len(p.policies)+1)
@@ -84,13 +84,15 @@ func denied(p principal, action, resource string, now time.Time) (bool, []string
 			if s.Effect != effectDeny {
 				continue
 			}
-			if _, ok := allows(s, action); !ok || len(reach(s, p, []string{resource})) == 0 {
+			if _, ok := allows(s, action); !ok {
 				continue
 			}
+			covered, variables := reach(s, p, resource)
 			ok, und := applies(s, now)
-			if !ok {
+			if !covered || !ok {
 				continue
 			}
+			und = append(und, variables...)
 			if len(und) == 0 {
 				return true, nil
 			}
@@ -103,8 +105,8 @@ func denied(p principal, action, resource string, now time.Time) (bool, []string
 }
 
 // boundaryAllows reports whether p's permissions boundary, if any, allows
-// action on resource. A boundary statement with undecided conditions counts
-// as allowing, so a gap never reads as safe.
+// action on resource. A boundary statement with undecided conditions or
+// variables counts as allowing, so a gap never reads as safe.
 func boundaryAllows(p principal, action, resource string, now time.Time) bool {
 	if p.boundary == nil {
 		return true
@@ -113,7 +115,10 @@ func boundaryAllows(p principal, action, resource string, now time.Time) bool {
 		if s.Effect != effectAllow {
 			continue
 		}
-		if _, ok := allows(s, action); !ok || len(reach(s, p, []string{resource})) == 0 {
+		if _, ok := allows(s, action); !ok {
+			continue
+		}
+		if ok, _ := reach(s, p, resource); !ok {
 			continue
 		}
 		if ok, _ := applies(s, now); ok {

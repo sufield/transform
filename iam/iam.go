@@ -348,11 +348,15 @@ func assumeRole(p principal, a *account, accountID string) []Grant {
 					continue
 				}
 				match, ok := allows(st, action)
-				if !ok || len(reach(st, p, []string{role})) == 0 {
+				if !ok {
+					continue
+				}
+				ok, variables := reach(st, p, role)
+				if !ok {
 					continue
 				}
 				if ok, und := applies(st, a.now); ok {
-					identity = append(identity, Grant{Policy: pol.Source, Statement: statementID(st, i), StatementIndex: i, Match: match, Action: action, Targets: []string{role}, UndecidedConditions: append(und, denyUndecided...), reach: true})
+					identity = append(identity, Grant{Policy: pol.Source, Statement: statementID(st, i), StatementIndex: i, Match: match, Action: action, Targets: []string{role}, UndecidedConditions: slices.Concat(und, variables, denyUndecided), reach: true})
 				}
 			}
 		}
@@ -360,6 +364,9 @@ func assumeRole(p principal, a *account, accountID string) []Grant {
 		switch {
 		case deny:
 		case len(named) > 0 && (p.kind == "user" || inBoundary):
+			for i := range named {
+				named[i].UndecidedConditions = slices.Concat(named[i].UndecidedConditions, denyUndecided)
+			}
 			out = append(out, named...)
 		case len(viaAccount) > 0 && len(identity) > 0 && inBoundary:
 			out = append(out, append(viaAccount, identity...)...)
@@ -372,28 +379,25 @@ func assumeRole(p principal, a *account, accountID string) []Grant {
 // existing resource still covers resources of that type, and what to call it.
 // nil means the target has no latent form (own_user, own_group, own_policy).
 // probe stands for "a resource of that type" when checking Deny and boundary.
-func latentCheck(accountID, target string, path Path, p principal) (check func(statement) string, probe string) {
+func latentCheck(accountID, target string, path Path, p principal) (check func(statement) (string, []string), probe string) {
 	if target == "service_resource" {
 		prefix := strings.Replace(path.ResourcePrefix, "arn:aws:", partition(p.arn), 1)
 		msg := "can reach existing " + path.ResourceKind + " (" + prefix + "*); the snapshot is IAM only, so whether one exists is unknown"
-		return func(s statement) string {
-			if len(s.NotResource) > 0 {
-				// shortcut: open unless a NotResource pattern excludes the whole type;
-				// exact NotResource arithmetic on service ARNs needs captured resources.
-				for _, r := range s.NotResource {
-					if glob(r, prefix+"\x00any") {
-						return ""
-					}
+		probe = prefix + "\x00any"
+		return func(s statement) (string, []string) {
+			ok, undecided := covers(s, p, func(pattern string) bool {
+				if len(s.NotResource) > 0 {
+					// shortcut: open unless a NotResource pattern excludes the whole type;
+					// exact NotResource arithmetic on service ARNs needs captured resources.
+					return glob(pattern, probe)
 				}
-				return msg
+				return couldReachType(pattern, prefix)
+			})
+			if !ok {
+				return "", nil
 			}
-			for _, r := range s.Resource {
-				if couldReachType(r, prefix) {
-					return msg
-				}
-			}
-			return ""
-		}, prefix + "\x00any"
+			return msg, undecided
+		}, probe
 	}
 	typ, ok := latentTypes[target]
 	if !ok {
@@ -407,11 +411,12 @@ func latentCheck(accountID, target string, path Path, p principal) (check func(s
 	case "other_user":
 		msg = "covers every user; none but the caller exists in the snapshot"
 	}
-	return func(s statement) string {
-		if len(reach(s, p, []string{probe})) > 0 {
-			return msg
+	return func(s statement) (string, []string) {
+		ok, undecided := reach(s, p, probe)
+		if !ok {
+			return "", nil
 		}
-		return ""
+		return msg, undecided
 	}, probe
 }
 
@@ -443,7 +448,7 @@ func couldReachType(pattern, prefix string) bool {
 // With sameTarget, every action must reach the same resource: each action's
 // candidates are the ones the previous action reached (iam-015: attach a
 // policy to a user and create that user's access key).
-func evaluate(p principal, actions []string, candidates []string, latent func(statement) string, probe string, sameTarget bool, now time.Time) []Grant {
+func evaluate(p principal, actions []string, candidates []string, latent func(statement) (string, []string), probe string, sameTarget bool, now time.Time) []Grant {
 	const anyResource = "\x00any" // only a "*"-like pattern reaches it
 	var out []Grant
 	for ai, action := range actions {
@@ -472,21 +477,31 @@ func evaluate(p principal, actions []string, candidates []string, latent func(st
 				}
 				if ai == 0 || sameTarget {
 					grant.reach = ai == 0
-					for _, t := range reach(s, p, candidates) {
-						if keep(t) {
+					for _, t := range candidates {
+						if ok, variables := reach(s, p, t); ok && keep(t) {
 							grant.Targets = append(grant.Targets, t)
+							undecided = append(undecided, variables...)
 						}
 					}
 					if len(grant.Targets) == 0 {
 						if len(candidates) > 0 || latent == nil {
 							continue
 						}
-						if grant.Latent = latent(s); grant.Latent == "" || !keep(probe) {
+						var variables []string
+						if grant.Latent, variables = latent(s); grant.Latent == "" || !keep(probe) {
 							continue
 						}
+						undecided = append(undecided, variables...)
 					}
-				} else if !keep(anyResource) {
-					continue
+				} else {
+					// which resource it reaches is not checked, only that there can be one
+					ok, variables := covers(s, p, func(pattern string) bool {
+						return len(s.NotResource) == 0 || glob(pattern, anyResource)
+					})
+					if !ok || !keep(anyResource) {
+						continue
+					}
+					undecided = append(undecided, variables...)
 				}
 				slices.Sort(undecided)
 				grant.UndecidedConditions = slices.Compact(undecided)
@@ -559,43 +574,33 @@ func allows(s statement, action string) (match string, ok bool) {
 	return "not_action", true
 }
 
-// reach returns the candidates statement s covers through Resource or
-// NotResource. ${aws:username} expands to a user's name; for a role, which
-// has no username, a pattern using it matches nothing.
-func reach(s statement, p principal, candidates []string) []string {
-	expand := func(pats []string) []string {
-		var out []string
-		for _, r := range pats {
-			if strings.Contains(r, "${aws:username}") {
-				if p.kind != "user" {
-					continue
-				}
-				r = strings.ReplaceAll(r, "${aws:username}", p.name)
-			}
-			out = append(out, r)
-		}
-		return out
+// reach reports whether statement s applies to resource for p, through
+// Resource or NotResource, and the variables that leave it undecided.
+func reach(s statement, p principal, resource string) (bool, []string) {
+	resource = plain.Replace(resource)
+	return covers(s, p, func(pattern string) bool { return glob(pattern, resource) })
+}
+
+// covers is reach for the resources that matches tests a pattern against.
+// Where a variable's value decides, the answer is yes and undecided has it:
+// "Resource:${aws:PrincipalTag/team}".
+func covers(s statement, p principal, matches func(pattern string) bool) (ok bool, undecided []string) {
+	pats, not := s.Resource, len(s.NotResource) > 0
+	if not {
+		pats = s.NotResource
 	}
-	covered := func(pats []string, c string) bool {
-		for _, r := range pats {
-			if glob(r, c) {
-				return true
-			}
+	for _, pat := range pats {
+		read, unknown, ok := readVariables(s, p, pat)
+		if !ok || !matches(read) {
+			continue
 		}
-		return false
-	}
-	res, notRes := expand(s.Resource), expand(s.NotResource)
-	var hit []string
-	for _, c := range candidates {
-		if len(s.NotResource) > 0 {
-			if !covered(notRes, c) {
-				hit = append(hit, c)
-			}
-		} else if covered(res, c) {
-			hit = append(hit, c)
+		if len(unknown) == 0 {
+			return !not, nil
 		}
+		undecided = append(undecided, unknown...)
 	}
-	return hit
+	slices.Sort(undecided)
+	return not || len(undecided) > 0, slices.Compact(undecided)
 }
 
 // SQL for the joins. json_each of JSON null yields one NULL row, hence the

@@ -162,7 +162,7 @@ func TestNotResource(t *testing.T) {
 
 func TestUsernameVariable(t *testing.T) {
 	db := newDB(t)
-	pol := managed(t, db, "self", allow("iam:PutUserPolicy", acct+"user/${aws:username}"))
+	pol := managed(t, db, "self", doc("2012-10-17", "Allow", "iam:PutUserPolicy", "Resource", acct+"user/${aws:username}"))
 	u := user(t, db, "u", pol)
 	user(t, db, "other")
 	r := role(t, db, "r", pol)
@@ -228,7 +228,7 @@ func TestOwnCredentialsAreNotEscalation(t *testing.T) {
 		"iam:UpdateLoginProfile": "update_login_profile",
 	} {
 		db := newDB(t)
-		u := user(t, db, "alice", managed(t, db, "self", allow(action, acct+"user/${aws:username}")))
+		u := user(t, db, "alice", managed(t, db, "self", doc("2012-10-17", "Allow", action, "Resource", acct+"user/${aws:username}")))
 		user(t, db, "admin")
 		if g := run(t, db).Evidence(u, field); g != nil {
 			t.Errorf("%s on own user: grants = %+v, want none", action, g)
