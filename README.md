@@ -138,6 +138,9 @@ Both fields are about anyone on the internet, without credentials:
 - `public_list`: the same for the list of objects, or the ACL gives them READ or
   FULL_CONTROL and `IgnorePublicAcls` is off. READ on a bucket is its list, never
   the content of its objects.
+- `public_read` is left out, so that Stave calls it undecided, if the policy
+  doesn't make it true but an object's own ACL could: `IgnorePublicAcls` is off
+  and the ownership setting isn't `BucketOwnerEnforced`.
 - The other two settings, `BlockPublicAcls` and `BlockPublicPolicy`, only refuse
   new public grants. They close nothing that is open.
 - A setting counts if it is on for the bucket or for the account.
@@ -147,14 +150,15 @@ Both fields are about anyone on the internet, without credentials:
 - A missing or unknown setting, ACL, ownership rule or policy is an input error
   that names the bucket.
 
-What the snapshot can't tell, the caller can see:
+Not covered:
 
-- `snap.AccountSettingsRead` is false if `s3_account_settings` has no row. The
-  bucket is then judged alone, and the account may still close it.
-- `snap.ObjectACLs` lists the buckets whose objects can have a public ACL of their
-  own. The snapshot has no object ACLs.
-
-Access points and grants to every AWS account (`AuthenticatedUsers`) are not read.
+- Access points: they have policies of their own, which are not read.
+- Object ACLs: they are not read, and `snap.ObjectACLs` lists the buckets where
+  one could make an object public.
+- The account-wide block: if `s3_account_settings` has no row, the bucket is
+  judged alone and `snap.AccountSettingsRead` is false.
+- Grants to every AWS account (`AuthenticatedUsers`): they are not reported,
+  because they need credentials.
 
 ## Build and test
 

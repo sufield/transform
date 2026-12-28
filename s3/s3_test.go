@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -75,8 +76,13 @@ func output(t *testing.T, db *sql.DB) []byte {
 	return b
 }
 
-// access returns the two fields of the only bucket in db.
-func access(t *testing.T, db *sql.DB) (read, list bool) {
+const undecided = "undecided"
+
+func yes(b bool) string { return strconv.FormatBool(b) }
+
+// access returns the two fields of the only bucket in db: true, false or, if
+// public_read is not there, undecided. public_list is always there.
+func access(t *testing.T, db *sql.DB) (read, list string) {
 	t.Helper()
 	var doc struct {
 		Assets []struct {
@@ -98,10 +104,13 @@ func access(t *testing.T, db *sql.DB) (read, list bool) {
 		t.Fatalf("want one bucket: %s", b)
 	}
 	a := doc.Assets[0].Properties.Storage.Access
-	if a.Read == nil || a.List == nil {
-		t.Fatalf("a field is missing: %s", b)
+	if a.List == nil || strings.Contains(string(b), "null") {
+		t.Fatalf("public_list is missing, or a field is null: %s", b)
 	}
-	return *a.Read, *a.List
+	if a.Read == nil {
+		return undecided, yes(*a.List)
+	}
+	return yes(*a.Read), yes(*a.List)
 }
 
 // The same buckets give the same bytes, whatever order they were stored in.
@@ -135,15 +144,23 @@ func TestNoBuckets(t *testing.T) {
 func TestFourSettings(t *testing.T) {
 	for on := range 16 {
 		blockACLs, blockPolicy, ignore, restrict := on&1, on>>1&1, on>>2&1, on>>3&1
+		closed := yes(false) // public_read when the policy opens nothing
+		if ignore == 0 {
+			closed = undecided
+		}
+		read := closed
+		if restrict == 0 {
+			read = yes(true)
+		}
 		for _, where := range []string{"bucket", "account"} {
 			for _, c := range []struct {
 				name, acl          string
 				policy             any
-				wantRead, wantList bool
+				wantRead, wantList string
 			}{
-				{"policy", private, anyone("b"), restrict == 0, restrict == 0},
-				{"ACL", publicList, nil, false, ignore == 0},
-				{"both", publicList, anyone("b"), restrict == 0, restrict == 0 || ignore == 0},
+				{"policy", private, anyone("b"), read, yes(restrict == 0)},
+				{"ACL", publicList, nil, closed, yes(ignore == 0)},
+				{"both", publicList, anyone("b"), read, yes(restrict == 0 || ignore == 0)},
 			} {
 				db := newDB(t, "b")
 				exec(t, db, `UPDATE s3_bucket SET acl = ?, policy = ?`, c.acl, c.policy)
@@ -202,8 +219,12 @@ func TestACL(t *testing.T) {
 			c.ownership = nil
 		}
 		exec(t, db, `UPDATE s3_bucket SET acl = ?, object_ownership_controls = ?`, c.acl, c.ownership)
-		if read, list := access(t, db); read || list != c.list {
-			t.Errorf("%s: read %v list %v, want false %v", c.name, read, list, c.list)
+		wantRead := yes(false)
+		if c.objects {
+			wantRead = undecided
+		}
+		if read, list := access(t, db); read != wantRead || list != yes(c.list) {
+			t.Errorf("%s: read %v list %v, want %v %v", c.name, read, list, wantRead, c.list)
 		}
 		if got := slices.Equal(run(t, db).ObjectACLs, []string{arn("b")}); got != c.objects {
 			t.Errorf("%s: ObjectACLs %v", c.name, run(t, db).ObjectACLs)
@@ -211,6 +232,50 @@ func TestACL(t *testing.T) {
 		exec(t, db, `UPDATE s3_bucket SET ignore_public_acls = 1`)
 		if got := run(t, db).ObjectACLs; len(got) != 0 {
 			t.Errorf("%s: IgnorePublicAcls covers the objects too, got %v", c.name, got)
+		}
+	}
+}
+
+// An object's own ACL can make it public, and the snapshot has no object ACLs.
+// So where they count, public_read is left out unless a policy makes it true:
+// never false. ObjectACLs has the bucket's name whenever they count.
+func TestObjectACLs(t *testing.T) {
+	const writer = `{"Rules":[{"ObjectOwnership":"ObjectWriter"}]}`
+	write := `{"Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:PutObject","Resource":"` + arn("b") + `/*"}]}`
+	for ownership, aclsWork := range map[any]bool{nil: true, preferred: true, writer: true, enforced: false} {
+		for _, ignore := range []struct {
+			bucket  int
+			account any // nil: the snapshot has no account settings
+		}{{0, nil}, {1, nil}, {0, 0}, {0, 1}, {1, 0}, {1, 1}} {
+			for _, p := range []struct {
+				name     string
+				policy   any
+				restrict int
+				opens    bool
+			}{
+				{"no policy", nil, 0, false},
+				{"a policy that opens the objects", anyone("b"), 0, true},
+				{"a policy that RestrictPublicBuckets closes", anyone("b"), 1, false},
+				{"a policy that opens something else", write, 0, false},
+			} {
+				db := newDB(t, "b")
+				exec(t, db, `UPDATE s3_bucket SET object_ownership_controls = ?, ignore_public_acls = ?, policy = ?, restrict_public_buckets = ?`, ownership, ignore.bucket, p.policy, p.restrict)
+				if ignore.account != nil {
+					exec(t, db, `INSERT INTO s3_account_settings VALUES ('111122223333', 0, 0, ?, 0)`, ignore.account)
+				}
+				count := aclsWork && ignore.bucket == 0 && ignore.account != 1
+				want := yes(p.opens)
+				if count && !p.opens {
+					want = undecided
+				}
+				at := fmt.Sprintf("ownership %v, IgnorePublicAcls %d, account %v, %s", ownership, ignore.bucket, ignore.account, p.name)
+				if read, list := access(t, db); read != want || list != yes(p.opens) {
+					t.Errorf("%s: read %s list %s, want %s %v", at, read, list, want, p.opens)
+				}
+				if got := len(run(t, db).ObjectACLs) == 1; got != count {
+					t.Errorf("%s: in ObjectACLs %v, want %v", at, got, count)
+				}
+			}
 		}
 	}
 }
@@ -235,11 +300,11 @@ func TestPartitions(t *testing.T) {
 		for _, c := range []struct {
 			acl        string
 			policy     any
-			read, list bool
+			read, list string
 		}{
-			{private, strings.ReplaceAll(anyone("b"), "arn:aws:", "arn:"+partition+":"), true, true},
-			{publicList, nil, false, true},
-			{private, nil, false, false},
+			{private, strings.ReplaceAll(anyone("b"), "arn:aws:", "arn:"+partition+":"), "true", "true"},
+			{publicList, nil, undecided, "true"},
+			{private, nil, undecided, "false"},
 		} {
 			db := newDB(t, "b")
 			exec(t, db, `UPDATE s3_bucket SET arn = ?, region = ?, acl = ?, policy = ?`, "arn:"+partition+":s3:::b", region, c.acl, c.policy)

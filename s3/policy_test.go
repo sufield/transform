@@ -77,11 +77,22 @@ func TestPolicy(t *testing.T) {
 		{"not one VPC", []string{allow(who, all, both, when(`"StringNotEquals":{"aws:SourceVpc":"vpc-1"}`))}, true, true},
 		{"HTTPS", []string{allow(who, all, both, when(`"Bool":{"aws:SecureTransport":"true"}`))}, true, true},
 		{"a web page, which anyone can claim", []string{allow(who, all, both, when(`"StringEquals":{"aws:Referer":"https://example.com/"}`))}, true, true},
+		{"a variable with a default as the value", []string{allow(who, all, both, when(`"StringEquals":{"aws:PrincipalOrgID":"${aws:PrincipalOrgID, 'o-1'}"}`))}, true, true},
+		{"one character left open", []string{allow(who, all, both, when(`"StringLike":{"aws:SourceAccount":"11112222333?"}`))}, true, true},
+		{"one user ID", []string{allow(who, all, both, when(`"StringEquals":{"aws:userid":"AIDAEXAMPLEID"}`))}, false, false},
+		{"every session of a role, AROLEID:*", []string{allow(who, all, both, when(`"StringLike":{"aws:userid":"AROLEID:*"}`))}, true, true},
+		{"the same beside a fixed user ID", []string{allow(who, all, both, when(`"StringLike":{"aws:userid":["AIDAEXAMPLEID","AROLEID:*"]}`))}, true, true},
 		{"unknown operator", []string{allow(who, all, both, when(`"StringSame":{"aws:SourceVpc":"vpc-1"}`))}, true, true},
 
 		// addresses, with AWS's limits: /8 for IPv4, /32 for IPv6
 		{"one address", []string{allow(who, all, both, when(`"IpAddress":{"aws:SourceIp":"203.0.113.7"}`))}, false, false},
 		{"ranges", []string{allow(who, all, both, when(`"IpAddress":{"aws:SourceIp":["10.0.0.0/8","203.0.113.0/24","2001:db8::/32"]}`))}, false, false},
+		{"the private ranges", []string{allow(who, all, both, when(`"IpAddress":{"aws:SourceIp":["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"]}`))}, false, false},
+		{"IPv4 at the limit", []string{allow(who, all, both, when(`"IpAddress":{"aws:SourceIp":"203.0.0.0/8"}`))}, false, false},
+		{"IPv4 past the limit", []string{allow(who, all, both, when(`"IpAddress":{"aws:SourceIp":"202.0.0.0/7"}`))}, true, true},
+		{"a private range and its public neighbor", []string{allow(who, all, both, when(`"IpAddress":{"aws:SourceIp":"10.0.0.0/7"}`))}, true, true},
+		{"IPv6 at the limit", []string{allow(who, all, both, when(`"IpAddress":{"aws:SourceIp":"2001:db8::/32"}`))}, false, false},
+		{"IPv6 past the limit", []string{allow(who, all, both, when(`"IpAddress":{"aws:SourceIp":"2001:db8::/31"}`))}, true, true},
 		{"the whole internet", []string{allow(who, all, both, when(`"IpAddress":{"aws:SourceIp":"0.0.0.0/0"}`))}, true, true},
 		{"half of it", []string{allow(who, all, both, when(`"IpAddress":{"aws:SourceIp":["203.0.113.0/24","128.0.0.0/1"]}`))}, true, true},
 		{"IPv6, too wide", []string{allow(who, all, both, when(`"IpAddress":{"aws:SourceIp":"2000::/3"}`))}, true, true},
@@ -106,8 +117,8 @@ func TestPolicy(t *testing.T) {
 	} {
 		db := newDB(t, "b")
 		policy := `{"Version":"2012-10-17","Statement":[` + strings.Join(c.statements, ",") + `]}`
-		exec(t, db, `UPDATE s3_bucket SET policy = ?`, policy)
-		if read, list := access(t, db); read != c.read || list != c.list {
+		exec(t, db, `UPDATE s3_bucket SET policy = ?, object_ownership_controls = ?`, policy, enforced) // no ACLs: only the policy decides
+		if read, list := access(t, db); read != yes(c.read) || list != yes(c.list) {
 			t.Errorf("%s: read %v list %v, want %v %v", c.name, read, list, c.read, c.list)
 		}
 	}
@@ -117,7 +128,7 @@ func TestPolicy(t *testing.T) {
 func TestDenyClosesTheACL(t *testing.T) {
 	db := newDB(t, "b")
 	exec(t, db, `UPDATE s3_bucket SET acl = ?, policy = ?`, publicList, `{"Statement":[`+deny(who, `"Action":"s3:List*"`, bucket)+`]}`)
-	if _, list := access(t, db); list {
+	if _, list := access(t, db); list != "false" {
 		t.Error("the policy denies the list to everyone")
 	}
 }
@@ -125,8 +136,8 @@ func TestDenyClosesTheACL(t *testing.T) {
 // Without Version 2012-10-17, ${aws:username} is text and not a variable.
 func TestVariableInAnOldPolicy(t *testing.T) {
 	db := newDB(t, "b")
-	exec(t, db, `UPDATE s3_bucket SET policy = ?`, `{"Statement":[`+allow(who, all, `"Resource":"arn:aws:s3:::${aws:username}"`)+`]}`)
-	if read, list := access(t, db); read || list {
+	exec(t, db, `UPDATE s3_bucket SET object_ownership_controls = ?, policy = ?`, enforced, `{"Statement":[`+allow(who, all, `"Resource":"arn:aws:s3:::${aws:username}"`)+`]}`)
+	if read, list := access(t, db); read != "false" || list != "false" {
 		t.Errorf("read %v list %v: no bucket has that name", read, list)
 	}
 }

@@ -155,10 +155,10 @@
                       "access": {
                         "type": "object",
                         "additionalProperties": false,
-                        "required": ["public_read", "public_list"],
+                        "required": ["public_list"],
                         "properties": {
                           "public_read": {
-                            "description": "the bucket policy lets anyone on the internet read objects, and no setting stops it",
+                            "description": "the bucket policy lets anyone on the internet read objects, and no setting stops it; missing if only an object ACL, which the snapshot lacks, could make it true",
                             "type": "boolean"
                           },
                           "public_list": {

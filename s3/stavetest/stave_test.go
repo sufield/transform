@@ -83,14 +83,15 @@ func TestFindings(t *testing.T) {
 		name, fixture string
 		assets        []string // buckets in the output
 		want          []string // "control-or-chain bucket", sorted
+		undecided     []string // the same, for what Stave could not decide
 	}{
-		{"the lab, beside a bucket that is fine", row(dev, off, preferred, openACL, q(policy)) + good, []string{dev, fine}, []string{public + " " + dev, list + " " + dev}},
-		{"the lab after put-public-access-block, policy still there", row(dev, on, preferred, ownACL, q(policy)) + good, []string{dev, fine}, nil},
-		{"the lab closed by the account", row(dev, off, preferred, openACL, q(policy)) + account(on), []string{dev}, nil},
-		{"the account's settings are off", row(dev, off, preferred, openACL, q(policy)) + account(off), []string{dev}, []string{public + " " + dev, list + " " + dev}},
-		{"only the ACL is public", row(dev, off, preferred, openACL, "NULL"), []string{dev}, []string{list + " " + dev}},
-		{"the two Block settings close nothing", row(dev, "1, 1, 0, 0", preferred, openACL, q(policy)), []string{dev}, []string{public + " " + dev, list + " " + dev}},
-		{"no setting on, nothing public", row(dev, off, preferred, ownACL, "NULL"), []string{dev}, nil},
+		{"the lab, beside a bucket that is fine", row(dev, off, preferred, openACL, q(policy)) + good, []string{dev, fine}, []string{public + " " + dev, list + " " + dev}, nil},
+		{"the lab after put-public-access-block, policy still there", row(dev, on, preferred, ownACL, q(policy)) + good, []string{dev, fine}, nil, nil},
+		{"the lab closed by the account", row(dev, off, preferred, openACL, q(policy)) + account(on), []string{dev}, nil, nil},
+		{"the account's settings are off", row(dev, off, preferred, openACL, q(policy)) + account(off), []string{dev}, []string{public + " " + dev, list + " " + dev}, nil},
+		{"only the ACL is public", row(dev, off, preferred, openACL, "NULL"), []string{dev}, []string{list + " " + dev}, []string{public + " " + dev}},
+		{"the two Block settings close nothing", row(dev, "1, 1, 0, 0", preferred, openACL, q(policy)), []string{dev}, []string{public + " " + dev, list + " " + dev}, nil},
+		{"an object ACL could be public", row(dev, off, preferred, ownACL, "NULL"), []string{dev}, nil, []string{public + " " + dev}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -142,10 +143,16 @@ func TestFindings(t *testing.T) {
 			if len(other) > 0 {
 				t.Errorf("other findings %v", other)
 			}
+			// Stave keeps these apart from the findings and from the passes.
+			var undecided []string
 			for _, f := range a.Indeterminate {
 				if f.ControlID == public || f.ControlID == list {
-					t.Errorf("Stave could not decide %s on %s", f.ControlID, f.AssetID)
+					undecided = append(undecided, string(f.ControlID)+" "+id(string(f.AssetID)))
 				}
+			}
+			slices.Sort(undecided)
+			if !slices.Equal(undecided, c.undecided) {
+				t.Errorf("undecided %v, want %v", undecided, c.undecided)
 			}
 		})
 	}

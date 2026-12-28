@@ -38,8 +38,8 @@ type Snapshot struct {
 	// reported may be closed by the account.
 	AccountSettingsRead bool
 	// ObjectACLs are the ARNs of the buckets where an object can have a public
-	// ACL of its own. The snapshot has no object ACLs, so there public_read:
-	// false says that the bucket opens no object, not that none is open.
+	// ACL of its own. The snapshot has no object ACLs, so there public_read is
+	// left out, for Stave to call it undecided, unless a policy makes it true.
 	ObjectACLs []string
 
 	assets []transform.Asset
@@ -93,7 +93,8 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 	return snap, nil
 }
 
-// add decides both fields of one bucket and keeps the grants behind them.
+// add decides both fields of one bucket and keeps the grants behind them. It
+// leaves public_read out where an object ACL we can't see could make it true.
 func (s *Snapshot) add(arn string, doc policydoc.Document, restricted, aclsCount, aclLists bool) {
 	access := map[string]any{}
 	for _, f := range []struct {
@@ -111,7 +112,9 @@ func (s *Snapshot) add(arn string, doc policydoc.Document, restricted, aclsCount
 		if !f.objects && aclLists && !(denied(doc, listActions[0], arn) && denied(doc, listActions[1], arn)) {
 			s.grants[arn] = append(s.grants[arn], Grant{f.name, "acl", ""})
 		}
-		access[f.name] = len(s.grants[arn]) > before
+		if open := len(s.grants[arn]) > before; open || !f.objects || !aclsCount {
+			access[f.name] = open
+		}
 	}
 	if aclsCount {
 		s.ObjectACLs = append(s.ObjectACLs, arn)
