@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:transform:schema:vpc:v0.1",
+  "title": "vpc pipeline stage contracts",
+  "description": "Transform: CapturedVPC in, VPCSnapshot out. A failure is reported as the root package's ContractError.",
+  "$defs": {
+    "SecurityGroupARN": {
+      "type": "string",
+      "pattern": "^arn:aws[a-z-]*:ec2:[a-z0-9-]+:[0-9]{12}:security-group/sg-.+$"
+    },
+    "VPCID": { "type": "string", "pattern": "^vpc-." },
+    "Range": {
+      "type": "object",
+      "required": ["CidrBlock"],
+      "properties": { "CidrBlock": { "type": "string", "pattern": "^[0-9.]+/[0-9]+$" } }
+    },
+    "CapturedVPC": {
+      "description": "The snapshot tables as one document: each table's rows, nulls included. JSON-text columns appear as JSON values.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vpc_security_group", "vpc", "vpc_peering_connection", "vpc_route_table", "_snapshot_meta"],
+      "properties": {
+        "vpc_security_group": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["group_id", "arn", "account_id", "region", "vpc_id", "ip_permissions"],
+            "properties": {
+              "group_id": { "type": "string", "pattern": "^sg-." },
+              "arn": { "$ref": "#/$defs/SecurityGroupARN" },
+              "account_id": { "type": "string", "pattern": "^[0-9]{12}$" },
+              "region": { "type": "string", "minLength": 1 },
+              "vpc_id": { "$ref": "#/$defs/VPCID" },
+              "ip_permissions": {
+                "description": "the inbound rules, [] if there are none; Transform checks each protocol, port and source",
+                "type": "array",
+                "items": { "type": "object", "required": ["IpProtocol"] }
+              }
+            }
+          }
+        },
+        "vpc": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["vpc_id", "title", "cidr_block_association_set"],
+            "properties": {
+              "vpc_id": { "$ref": "#/$defs/VPCID" },
+              "title": { "description": "the Name tag, or the ID if there is none", "type": ["string", "null"] },
+              "cidr_block_association_set": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "allOf": [{ "$ref": "#/$defs/Range" }],
+                  "required": ["CidrBlockState"],
+                  "properties": { "CidrBlockState": { "type": "object", "required": ["State"], "properties": { "State": { "type": "string", "minLength": 1 } } } }
+                }
+              }
+            }
+          }
+        },
+        "vpc_peering_connection": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "status_code", "requester_vpc_id", "requester_owner_id", "requester_region", "requester_cidr_block_set", "accepter_vpc_id", "accepter_owner_id", "accepter_region", "accepter_cidr_block_set"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^pcx-." },
+              "status_code": { "enum": ["initiating-request", "pending-acceptance", "provisioning", "active", "deleting", "deleted", "rejected", "failed", "expired"] },
+              "requester_vpc_id": { "type": ["string", "null"] },
+              "requester_owner_id": { "type": ["string", "null"] },
+              "requester_region": { "type": ["string", "null"] },
+              "requester_cidr_block_set": { "description": "null if the peering isn't active", "type": ["array", "null"], "items": { "$ref": "#/$defs/Range" } },
+              "accepter_vpc_id": { "type": ["string", "null"] },
+              "accepter_owner_id": { "type": ["string", "null"] },
+              "accepter_region": { "type": ["string", "null"] },
+              "accepter_cidr_block_set": { "description": "null if the peering isn't active", "type": ["array", "null"], "items": { "$ref": "#/$defs/Range" } }
+            },
+            "if": { "properties": { "status_code": { "const": "active" } } },
+            "then": {
+              "properties": {
+                "requester_vpc_id": { "$ref": "#/$defs/VPCID" },
+                "requester_owner_id": { "type": "string", "pattern": "^[0-9]{12}$" },
+                "requester_region": { "type": "string", "minLength": 1 },
+                "requester_cidr_block_set": { "type": "array", "minItems": 1 },
+                "accepter_vpc_id": { "$ref": "#/$defs/VPCID" },
+                "accepter_owner_id": { "type": "string", "pattern": "^[0-9]{12}$" },
+                "accepter_region": { "type": "string", "minLength": 1 },
+                "accepter_cidr_block_set": { "type": "array", "minItems": 1 }
+              }
+            }
+          }
+        },
+        "vpc_route_table": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["route_table_id", "vpc_id", "associations", "routes"],
+            "properties": {
+              "route_table_id": { "type": "string", "pattern": "^rtb-." },
+              "vpc_id": { "$ref": "#/$defs/VPCID" },
+              "associations": { "type": "array", "items": { "type": "object" } },
+              "routes": { "description": "Transform checks each one that leads to a peering", "type": "array", "items": { "type": "object" } }
+            }
+          }
+        },
+        "_snapshot_meta": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["captured_at", "account_id", "plugin_version", "schema_version"],
+            "properties": {
+              "captured_at": { "type": "string", "format": "date-time" },
+              "account_id": { "type": "string", "pattern": "^[0-9]{12}$" },
+              "plugin_version": { "type": "string" },
+              "schema_version": { "const": 1 }
+            }
+          }
+        }
+      }
+    },
+    "VPCSnapshot": {
+      "description": "What Transform promises: obs.v0.1 with closed objects, real booleans and no nulls.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "source", "generated_by", "captured_at", "assets"],
+      "properties": {
+        "schema_version": { "const": "obs.v0.1" },
+        "source": { "const": "deployed" },
+        "generated_by": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source_type", "tool", "provider"],
+          "properties": {
+            "source_type": { "const": "steampipe.sqlite" },
+            "tool": { "const": "vpc-transform" },
+            "provider": { "const": "aws" },
+            "tool_version": { "type": "string", "minLength": 1 },
+            "collected_by": { "type": "string", "minLength": 1 }
+          }
+        },
+        "captured_at": { "type": "string", "format": "date-time" },
+        "assets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "type", "vendor", "properties"],
+            "properties": {
+              "id": { "$ref": "#/$defs/SecurityGroupARN" },
+              "type": { "const": "aws_ec2_security_group" },
+              "vendor": { "const": "aws" },
+              "properties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["network"],
+                "properties": {
+                  "network": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "security_group"],
+                    "properties": {
+                      "kind": { "const": "security_group" },
+                      "security_group": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "ssh_from_internal_cidr": {
+                            "description": "missing if no range is private but a prefix list, whose ranges the snapshot doesn't have, is let in on port 22",
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

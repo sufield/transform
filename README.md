@@ -14,12 +14,13 @@ ec2/                  public EC2 instances that still allow IMDSv1
 s3/                   S3 buckets that anyone can read or list
 lambda/               Lambda function URLs that take unsigned requests
 rds/                  RDS databases that are publicly accessible or not encrypted
+vpc/                  security groups that open SSH to a private address range
 internal/policydoc/   the strict parser of AWS policy JSON, for iam, s3 and lambda
 internal/sgrule/      the inbound rules of security groups, for rds and vpc
 ```
 
 Services import the root package, never the reverse. A new service (kms/) is
-a sibling of iam/, ec2/, s3/, lambda/ and rds/; they never import each other.
+a sibling of iam/, ec2/, s3/, lambda/, rds/ and vpc/; they never import each other.
 
 ## iam
 
@@ -278,6 +279,62 @@ Not covered:
 `database.kind` makes Stave run its other RDS controls too. They lack their fields,
 so they are undecided. `go test -v` in `rds/stavetest` lists them.
 
+## vpc
+
+Reads security groups from SQLite (`vpc_security_group`, `vpc`,
+`vpc_peering_connection`, `vpc_route_table`, `_snapshot_meta`) and writes one
+`aws_ec2_security_group` asset for each. `vpc/transform.sql` reads the groups,
+`vpc/addresses.sql` the VPCs and their peerings, and `vpc/rules.go` tells whose
+range a rule lets in.
+
+```go
+snap, err := vpc.Transform(ctx, db, vpc.Options{}) // db: *sql.DB on the snapshot
+r, err := snap.Reader()                            // obs.v0.1 JSON, for stave.Apply
+g := snap.Group(groupARN)                          // each rule that opens SSH, and whose range it is
+```
+
+```json
+{"network":{"kind":"security_group","security_group":{"ssh_from_internal_cidr":true}}}
+```
+
+`ssh_from_internal_cidr`: an inbound rule lets a private range (`10.0.0.0/8`,
+`172.16.0.0/12`, `192.168.0.0/16`, or a part of one) in on port 22. A rule for all
+protocols, or for a range of ports that has 22, counts. A security group as the
+source doesn't. The field is left out, so that Stave calls it undecided, if no rule
+does that but one lets in a prefix list: the snapshot doesn't have its ranges.
+`PrefixLists` in `snap.Group` names it.
+
+`SSH` in `snap.Group` has each of these rules with its group, protocol, ports, range
+and description, and whose range it is. None of that is in the observation:
+
+- `Owners`: the group's own VPC, and each VPC that is connected to it. Connected
+  means an active peering and a route in each direction, in a route table that a
+  subnet uses or that is the main one. Without the way back no connection opens.
+- `Unsure`: VPCs with an active peering where a route can't be read. Examples: a VPC
+  of another account, whose route tables aren't in the snapshot, or a route to a
+  prefix list.
+- `Unknown`: a part of the range, or all of it, belongs to none of `Owners`. So
+  `10.0.0.0/8` can have two owners and still be `Unknown`.
+
+A missing or unknown value is an input error that names the group, VPC, peering or
+route table. So is a group whose rules are NULL: a group without rules has the list
+`[]`. An empty table means that there are none.
+
+Not covered:
+
+- `0.0.0.0/0`, public ranges, and ranges with private and public addresses such as
+  `172.0.0.0/8`: the field is `false`. They are the subject of other controls.
+- `100.64.0.0/10` and private IPv6 ranges: the control names only the three ranges
+  above, so the field is `false` for them too.
+- Transit gateways, VPNs and Direct Connect: a range behind them is `Unknown`.
+- Network ACLs, and whether anything uses the group.
+- A group that is associated with more VPCs than its own.
+- A more specific route that leads elsewhere, and a main route table that no subnet
+  uses. Both can make a VPC an owner that isn't connected.
+
+`network.kind` makes Stave run its other security group controls too. They lack their
+fields, so they are undecided. `go test -v` in `vpc/stavetest` lists them.
+
 ## Build and test
 
 Standard library only; the caller picks the SQLite driver (the app uses cgo
@@ -285,8 +342,8 @@ Standard library only; the caller picks the SQLite driver (the app uses cgo
 `go test ./...` needs no emulator and checks that every package imports only
 the standard library and this module.
 
-`ec2/stavetest`, `lambda/stavetest`, `rds/stavetest` and `s3/stavetest` run the
-output through Stave. Each is its own module, so that this one never lists Stave, and needs its
+`ec2/stavetest`, `lambda/stavetest`, `rds/stavetest`, `s3/stavetest` and
+`vpc/stavetest` run the output through Stave. Each is its own module, so that this one never lists Stave, and needs its
 own command:
 `cd ec2/stavetest && go test ./...`. CI runs all of them.
 

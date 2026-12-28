@@ -1,8 +1,8 @@
 name: Test
 
 # go vet and go test, in the library and in ec2/stavetest, lambda/stavetest,
-# rds/stavetest and s3/stavetest, modules of their own that the root's ./... does
-# not reach. They need no AWS account and no network beyond the Go module proxy.
+# rds/stavetest, s3/stavetest and vpc/stavetest, modules of their own that the
+# root's ./... does not reach. They need no AWS account and no network beyond the Go module proxy.
 
 on:
   push:
@@ -52,4 +52,10 @@ jobs:
         run: go vet ./...
       - name: Test rds/stavetest
         working-directory: rds/stavetest
+        run: go test -count=1 ./...
+      - name: Vet vpc/stavetest
+        working-directory: vpc/stavetest
+        run: go vet ./...
+      - name: Test vpc/stavetest
+        working-directory: vpc/stavetest
         run: go test -count=1 ./...
