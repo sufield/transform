@@ -13,11 +13,12 @@ iam/                  IAM privilege escalation
 ec2/                  public EC2 instances that still allow IMDSv1
 s3/                   S3 buckets that anyone can read or list
 lambda/               Lambda function URLs that take unsigned requests
+rds/                  RDS databases that are publicly accessible or not encrypted
 internal/policydoc/   the strict parser of AWS policy JSON, for iam, s3 and lambda
 ```
 
 Services import the root package, never the reverse. A new service (kms/) is
-a sibling of iam/, ec2/, s3/ and lambda/; they never import each other.
+a sibling of iam/, ec2/, s3/, lambda/ and rds/; they never import each other.
 
 ## iam
 
@@ -206,6 +207,70 @@ function. `go test -v` in `lambda/stavetest` lists them.
 Not covered: an organization's own policies (SCPs and RCPs), which can also stop a
 caller.
 
+## rds
+
+Reads RDS database instances from SQLite (`rds_db_instance`, `vpc_security_group`,
+`_snapshot_meta`) and writes one `aws_rds_instance` asset for each.
+`rds/transform.sql` reads the rows, `rds/rules.go` the inbound rules.
+
+```go
+snap, err := rds.Transform(ctx, db, rds.Options{}) // db: *sql.DB on the snapshot
+r, err := snap.Reader()                            // obs.v0.1 JSON, for stave.Apply
+d := snap.Database(instanceARN)                    // engine, cluster, port, what the inbound rules say
+```
+
+```json
+{"database":{"kind":"rds_instance","access":{"publicly_accessible":true},"encryption":{"storage_encrypted":false}}}
+```
+
+A missing or unknown value is an input error that names the instance or the group.
+So is a group whose rules are NULL: a group without rules has the list `[]`.
+
+`publicly_accessible` alone doesn't mean that anyone can connect: the security
+groups decide that. `Inbound` in `snap.Database` is what the inbound rules of all
+its groups together say about the port of the database. It is not in the
+observation:
+
+- `anyone`: a rule for `0.0.0.0/0` or `::/0`.
+- `some public`: a rule for a range that has public addresses. A VPC that uses
+  public addresses inside counts too.
+- `not certain`: a prefix list, a group that isn't in the snapshot, or a rule for
+  some ports when the port isn't known.
+- `no public`: only private ranges or other security groups, or no rule.
+
+The first of these that is true wins. `Rules` has the group, the rule and its own
+answer for each rule that counts, so a doubt stays visible beside a wider answer.
+
+**Even `anyone` doesn't prove that the database can be reached.** That also takes
+public subnets, whose route tables lead to an internet gateway, and network ACLs
+that allow it. The snapshot has none of these. See
+[Working with a DB instance in a VPC](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_VPC.WorkingWithRDSInstanceinaVPC.html).
+
+What to know about the source, Steampipe v1.38.2:
+
+- A refused call makes the query fail. It never returns an empty column. The columns
+  above need `ec2:DescribeSecurityGroups`, `rds:DescribeDBInstances` and, although
+  nothing here uses its answer, `rds:DescribeOrderableDBInstanceOptions`.
+- Steampipe itself writes `false` if RDS returns no `PubliclyAccessible` or
+  `StorageEncrypted`, so the snapshot can't show that one was missing.
+- The RDS API also returns Neptune and DocumentDB instances. Steampipe leaves them
+  out of `aws_rds_db_instance`, and here one is an input error, because it isn't an
+  RDS database. Steampipe also leaves out Db2 and RDS Custom for Oracle, without a
+  word: they are not judged.
+- The local emulator shows each database at `127.0.0.1` with a port of its own. Only
+  an endpoint at `amazonaws.com` has the real port, so there the port is not known.
+
+Not covered:
+
+- Encryption with a key that AWS owns: for an Aurora cluster, `StorageEncrypted` is
+  then `false` although the data is encrypted. Only `StorageEncryptionType` tells,
+  and Steampipe doesn't have it. `Cluster` says when to check that.
+- Many ranges that cover the internet only together, such as `0.0.0.0/1` and
+  `128.0.0.0/1`: they are `some public`.
+
+`database.kind` makes Stave run its other RDS controls too. They lack their fields,
+so they are undecided. `go test -v` in `rds/stavetest` lists them.
+
 ## Build and test
 
 Standard library only; the caller picks the SQLite driver (the app uses cgo
@@ -213,8 +278,8 @@ Standard library only; the caller picks the SQLite driver (the app uses cgo
 `go test ./...` needs no emulator and checks that every package imports only
 the standard library and this module.
 
-`ec2/stavetest`, `lambda/stavetest` and `s3/stavetest` run the output through
-Stave. Each is its own module, so that this one never lists Stave, and needs its
+`ec2/stavetest`, `lambda/stavetest`, `rds/stavetest` and `s3/stavetest` run the
+output through Stave. Each is its own module, so that this one never lists Stave, and needs its
 own command:
 `cd ec2/stavetest && go test ./...`. CI runs all of them.
 
