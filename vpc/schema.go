@@ -1,5 +1,5 @@
 // Package vpc turns a VPC snapshot in SQLite into an obs.v0.1 observation: for
-// each security group, whether it opens SSH to a private address range.
+// each security group, whether it opens SSH to private addresses.
 // transform.sql reads the groups, addresses.sql the VPCs and their peerings, and
 // rules.go tells whose range it is. No network, no Steampipe, no Stave.
 package vpc

@@ -2,6 +2,7 @@ package vpc
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 )
 
@@ -25,9 +26,18 @@ func TestOpensSSH(t *testing.T) {
 		{"192.168.0.0/16", permission("tcp", "22", "192.168.0.0/16"), open},
 		{"one address", permission("tcp", "22", "192.168.1.1/32"), open},
 		{"next to private", permission("tcp", "22", "172.32.0.0/16"), closed},
-		{"everyone", permission("tcp", "22", "0.0.0.0/0"), closed}, // another control's
-		{"everyone, IPv6", permission("tcp", "22", "::/0"), closed},
-		{"private and public", permission("tcp", "22", "172.0.0.0/8"), closed},
+		{"everyone", permission("tcp", "22", "0.0.0.0/0"), open}, // private addresses too
+		{"everyone, all protocols", permission("-1", "", "0.0.0.0/0"), open},
+		{"everyone, other port", permission("tcp", "443", "0.0.0.0/0"), closed},
+		{"half of all", permission("tcp", "22", "0.0.0.0/1"), open},
+		{"172.0.0.0/8", permission("tcp", "22", "172.0.0.0/8"), open},
+		{"10.0.0.0/7", permission("tcp", "22", "10.0.0.0/7"), open},
+		{"192.0.0.0/8", permission("tcp", "22", "192.0.0.0/8"), open},
+		{"100.64.0.0/10", permission("tcp", "22", "100.64.0.0/10"), closed},
+		{"11.0.0.0/8", permission("tcp", "22", "11.0.0.0/8"), closed},
+		{"203.0.113.0/24", permission("tcp", "22", "203.0.113.0/24"), closed},
+		{"everyone, IPv6", permission("tcp", "22", "::/0"), closed}, // but in Group.IPv6
+		{"everyone, IPv6, and a prefix list", permission("tcp", "22", "::/0", "pl-1"), undecided},
 		{"public", permission("tcp", "22", "203.0.113.10/32"), closed},
 
 		{"a security group", permission("tcp", "22", "sg-9"), closed},
@@ -58,6 +68,42 @@ func TestEveryRule(t *testing.T) {
 	}}
 	if got := run(t, db).Group(arn("sg-1")); !same(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+// How far each rule reaches: only private addresses, also public ones, or
+// everyone. The rules for IPv6 are listed apart.
+func TestReach(t *testing.T) {
+	prod := []VPC{{ID: "vpc-prod", Name: "prod"}}
+	for _, c := range []struct {
+		cidr             string
+		public, everyone bool
+		owners           []VPC
+	}{
+		{"10.0.0.0/8", false, false, prod},
+		{"172.16.0.0/12", false, false, nil},
+		{"192.168.1.0/24", false, false, nil},
+		{"10.0.0.0/7", true, false, prod},
+		{"172.0.0.0/8", true, false, nil},
+		{"192.0.0.0/8", true, false, nil},
+		{"0.0.0.0/1", true, false, prod},
+		{"0.0.0.0/0", true, true, prod},
+		{"::/0", true, true, nil},
+		{"2600::/16", true, false, nil},
+		{"fc00::/6", true, false, nil},
+		{"fd00::/8", false, false, nil},
+	} {
+		db := newDB(t, "sg-1")
+		exec(t, db, `UPDATE vpc_security_group SET ip_permissions = ?`, "["+permission("tcp", "22", c.cidr)+","+permission("tcp", "443", "::/0")+"]")
+		r := Rule{Group: "sg-1", Protocol: "tcp", FromPort: 22, ToPort: 22, Range: c.cidr, Public: c.public, Everyone: c.everyone, Owners: c.owners, Unknown: true}
+		want := Group{IPv6: []Rule{r}}
+		if !strings.Contains(c.cidr, ":") {
+			r.Description = "from " + c.cidr
+			want = Group{SSH: []Rule{r}}
+		}
+		if got := run(t, db).Group(arn("sg-1")); !same(got, want) {
+			t.Errorf("%s:\ngot  %+v\nwant %+v", c.cidr, got, want)
+		}
 	}
 }
 
@@ -109,6 +155,7 @@ func TestOwners(t *testing.T) {
 		{"the lab: connected, routes both ways", "10.10.0.0/16", both, []VPC{dev}, nil, false},
 		{"a part of it", "10.10.10.0/24", both, []VPC{dev}, nil, false},
 		{"both, and more", "10.0.0.0/8", both, []VPC{dev, prod}, nil, true},
+		{"everyone", "0.0.0.0/0", both, []VPC{dev, prod}, nil, true},
 		{"this VPC, although it has a peering", "10.20.0.0/16", both, []VPC{prod}, nil, false},
 		{"main route tables", "10.10.0.0/16", with(routes("vpc-prod", mainTab, there), routes("vpc-dev", mainTab, back)), []VPC{dev}, nil, false},
 		{"a default route", "10.10.0.0/16", with(routes("vpc-prod", subnet, route("0.0.0.0/0", "pcx-1"))), []VPC{dev}, nil, false},
@@ -150,7 +197,8 @@ func TestOwners(t *testing.T) {
 			if got := properties(t, db); got != open { // whoever has the range
 				t.Errorf("fields %s", got)
 			}
-			want := Rule{Group: "sg-1", Protocol: "tcp", FromPort: 22, ToPort: 22, Range: c.cidr, Description: "from " + c.cidr, Owners: c.owners, Unsure: c.unsure, Unknown: c.unknown}
+			want := Rule{Group: "sg-1", Protocol: "tcp", FromPort: 22, ToPort: 22, Range: c.cidr, Description: "from " + c.cidr, Owners: c.owners, Unsure: c.unsure, Unknown: c.unknown,
+				Public: c.cidr == "0.0.0.0/0", Everyone: c.cidr == "0.0.0.0/0"}
 			if got := run(t, db).Group(arn("sg-1")).SSH; !same(got, []Rule{want}) {
 				t.Errorf("got  %+v\nwant [%+v]", got, want)
 			}

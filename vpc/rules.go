@@ -5,8 +5,7 @@ import (
 	"slices"
 )
 
-// Rule is one inbound rule that opens port 22 to a private range, as EC2 has it:
-// these values name exactly this rule, to revoke it or to add it again.
+// Rule is one inbound rule that opens port 22 to a range, as EC2 has it: these values name exactly this rule, to revoke it or to add it again.
 type Rule struct {
 	Group       string // the security group
 	Protocol    string // "tcp", or "-1" for all
@@ -14,6 +13,9 @@ type Rule struct {
 	ToPort      int
 	Range       string // who it lets in
 	Description string // "" if it has none
+
+	Public   bool // the range has public addresses too
+	Everyone bool // it is 0.0.0.0/0 or ::/0, the whole internet
 
 	// Whose range it is. One range can belong to several VPCs, and partly to
 	// nobody that the snapshot shows.
@@ -36,6 +38,9 @@ type VPC struct {
 var private = []netip.Prefix{
 	netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16"),
 }
+
+// private6 are the IPv6 ranges that the internet doesn't route.
+var private6 = []netip.Prefix{netip.MustParsePrefix("fc00::/7"), netip.MustParsePrefix("fe80::/10")}
 
 // within reports whether one of ranges holds all of p.
 func within(p netip.Prefix, ranges []netip.Prefix) bool {

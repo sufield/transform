@@ -173,7 +173,7 @@
                         "additionalProperties": false,
                         "properties": {
                           "ssh_from_internal_cidr": {
-                            "description": "missing if no range is private but a prefix list, whose ranges the snapshot doesn't have, is let in on port 22",
+                            "description": "missing if no range has private IPv4 addresses but a prefix list, whose ranges the snapshot doesn't have, is let in on port 22",
                             "type": "boolean"
                           }
                         }

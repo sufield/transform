@@ -30,7 +30,12 @@ type Options struct {
 
 // Group is what the observation doesn't say about one security group.
 type Group struct {
-	SSH []Rule // every rule that opens port 22 to a private range
+	SSH []Rule // every rule that opens port 22 to a range with private IPv4 addresses
+
+	// IPv6 is every rule that opens port 22 to an IPv6 range, such as ::/0. None
+	// of them sets ssh_from_internal_cidr, so a group without a finding isn't
+	// fine if it has one. The IPv6 ranges of VPCs aren't read, so nobody owns them.
+	IPv6 []Rule
 
 	// PrefixLists are those that a rule lets in on port 22. The snapshot doesn't
 	// have their ranges. If SSH is empty, they are why ssh_from_internal_cidr is
@@ -94,9 +99,19 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 				p, err := netip.ParsePrefix(peer.String)
 				if err != nil {
 					bad.Add("E_RULE_UNREADABLE", "%s: an inbound rule lets in %q, which is not a range", group.String, peer.String)
-				} else if counts && within(p, private) {
-					g.SSH = append(g.SSH, Rule{Group: group.String, Protocol: protocol.String, FromPort: int(from.Int64), ToPort: int(to.Int64),
-						Range: peer.String, Description: description.String})
+					continue
+				}
+				if !counts {
+					continue
+				}
+				r := Rule{Group: group.String, Protocol: protocol.String, FromPort: int(from.Int64), ToPort: int(to.Int64),
+					Range: peer.String, Description: description.String, Everyone: p.Bits() == 0}
+				if p.Addr().Is6() {
+					r.Public, r.Unknown = !within(p, private6), true
+					g.IPv6 = append(g.IPv6, r)
+				} else if slices.ContainsFunc(private, p.Overlaps) {
+					r.Public = !within(p, private)
+					g.SSH = append(g.SSH, r)
 				}
 			}
 		}
@@ -167,8 +182,8 @@ func readAddresses(ctx context.Context, db *sql.DB) (map[string][]addresses, err
 	return all, bad.Err("input", inputContract)
 }
 
-// asset is one security group. ssh_from_internal_cidr is left out if no range is
-// private but a prefix list may have one.
+// asset is one security group. ssh_from_internal_cidr is left out if no range has
+// private addresses but a prefix list may have one.
 func asset(arn string, g Group) transform.Asset {
 	group := map[string]any{}
 	if len(g.SSH) > 0 || len(g.PrefixLists) == 0 {

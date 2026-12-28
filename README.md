@@ -14,7 +14,7 @@ ec2/                  public EC2 instances that still allow IMDSv1
 s3/                   S3 buckets that anyone can read or list
 lambda/               Lambda function URLs that take unsigned requests
 rds/                  RDS databases that are publicly accessible or not encrypted
-vpc/                  security groups that open SSH to a private address range
+vpc/                  security groups that open SSH to private addresses
 internal/policydoc/   the strict parser of AWS policy JSON, for iam, s3 and lambda
 internal/sgrule/      the inbound rules of security groups, for rds and vpc
 ```
@@ -297,15 +297,16 @@ g := snap.Group(groupARN)                          // each rule that opens SSH, 
 {"network":{"kind":"security_group","security_group":{"ssh_from_internal_cidr":true}}}
 ```
 
-`ssh_from_internal_cidr`: an inbound rule lets a private range (`10.0.0.0/8`,
-`172.16.0.0/12`, `192.168.0.0/16`, or a part of one) in on port 22. A rule for all
-protocols, or for a range of ports that has 22, counts. A security group as the
-source doesn't. The field is left out, so that Stave calls it undecided, if no rule
+`ssh_from_internal_cidr`: an inbound rule lets private addresses in on port 22: its
+range has at least one address of `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`.
+So `0.0.0.0/0` counts too. A rule for all protocols, or for a range of ports that has
+22, counts. A security group as the source doesn't. The field is left out, so that Stave calls it undecided, if no rule
 does that but one lets in a prefix list: the snapshot doesn't have its ranges.
 `PrefixLists` in `snap.Group` names it.
 
 `SSH` in `snap.Group` has each of these rules with its group, protocol, ports, range
-and description, and whose range it is. None of that is in the observation:
+and description, how far it reaches and whose range it is. None of that is in the
+observation:
 
 - `Owners`: the group's own VPC, and each VPC that is connected to it. Connected
   means an active peering and a route in each direction, in a route table that a
@@ -313,8 +314,15 @@ and description, and whose range it is. None of that is in the observation:
 - `Unsure`: VPCs with an active peering where a route can't be read. Examples: a VPC
   of another account, whose route tables aren't in the snapshot, or a route to a
   prefix list.
+- `Public`: the range has public addresses too, such as `172.0.0.0/8`.
+- `Everyone`: it is `0.0.0.0/0`, the whole internet.
 - `Unknown`: a part of the range, or all of it, belongs to none of `Owners`. So
   `10.0.0.0/8` can have two owners and still be `Unknown`.
+
+**No finding doesn't mean that a group is fine.** `IPv6` in `snap.Group` has the rules
+that open port 22 to an IPv6 range, such as `::/0`. They don't set the field, because
+the control is about private IPv4 ranges. A caller must show them. Their owners are
+always `Unknown`: the IPv6 ranges of VPCs aren't read.
 
 A missing or unknown value is an input error that names the group, VPC, peering or
 route table. So is a group whose rules are NULL: a group without rules has the list
@@ -322,10 +330,8 @@ route table. So is a group whose rules are NULL: a group without rules has the l
 
 Not covered:
 
-- `0.0.0.0/0`, public ranges, and ranges with private and public addresses such as
-  `172.0.0.0/8`: the field is `false`. They are the subject of other controls.
-- `100.64.0.0/10` and private IPv6 ranges: the control names only the three ranges
-  above, so the field is `false` for them too.
+- IPv4 ranges without an address of those three, such as `203.0.113.0/24` or
+  `100.64.0.0/10`: the field is `false`, and the rule isn't listed.
 - Transit gateways, VPNs and Direct Connect: a range behind them is `Unknown`.
 - Network ACLs, and whether anything uses the group.
 - A group that is associated with more VPCs than its own.

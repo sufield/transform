@@ -44,8 +44,10 @@ const (
 	// a port range from this VPC, a security group and a prefix list.
 	wide = `{"FromPort":null,"IpProtocol":"-1","IpRanges":[{"CidrIp":"10.0.0.0/8","Description":"all from inside"}],"Ipv6Ranges":[],"PrefixListIds":[],"ToPort":null,"UserIdGroupPairs":[]}`
 	some = `{"FromPort":20,"IpProtocol":"tcp","IpRanges":[{"CidrIp":"10.20.0.0/16","Description":null}],"Ipv6Ranges":[],"PrefixListIds":[{"Description":null,"PrefixListId":"pl-00000000000000197"}],"ToPort":30,"UserIdGroupPairs":[{"Description":null,"GroupId":"sg-0000000000000016b","GroupName":null,"PeeringStatus":null,"UserId":"000000000000","VpcId":null,"VpcPeeringConnectionId":null}]}`
-	// not from the emulator: the same without the range
-	list = `{"FromPort":20,"IpProtocol":"tcp","IpRanges":[],"Ipv6Ranges":[],"PrefixListIds":[{"Description":null,"PrefixListId":"pl-00000000000000197"}],"ToPort":30,"UserIdGroupPairs":[]}`
+	// not from the emulator: SSH from every IPv6 address, and the group above
+	// without the range
+	everyone6 = `{"FromPort":22,"IpProtocol":"tcp","IpRanges":[],"Ipv6Ranges":[{"CidrIpv6":"::/0","Description":null}],"PrefixListIds":[],"ToPort":22,"UserIdGroupPairs":[]}`
+	list      = `{"FromPort":20,"IpProtocol":"tcp","IpRanges":[],"Ipv6Ranges":[],"PrefixListIds":[{"Description":null,"PrefixListId":"pl-00000000000000197"}],"ToPort":30,"UserIdGroupPairs":[]}`
 )
 
 func arn(id string) string { return "arn:aws:ec2:us-east-1:000000000000:security-group/" + id }
@@ -137,6 +139,12 @@ func TestFindings(t *testing.T) {
 			map[string]vpc.Group{extra: {PrefixLists: []string{"pl-00000000000000197"}, SSH: []vpc.Rule{
 				{Group: extra, Protocol: "-1", Range: "10.0.0.0/8", Description: "all from inside", Owners: []vpc.VPC{prodSide, devSide}, Unknown: true},
 				{Group: extra, Protocol: "tcp", FromPort: 20, ToPort: 30, Range: "10.20.0.0/16", Owners: []vpc.VPC{prodSide}}}}}},
+		{"open to everyone", lab + group(prod, prodVPC, https) + group(extra, prodVPC, strings.Replace(from, "10.10.0.0/16", "0.0.0.0/0", 1)), []string{extra}, nil,
+			map[string]vpc.Group{extra: {SSH: []vpc.Rule{{Group: extra, Protocol: "tcp", FromPort: 22, ToPort: 22, Range: "0.0.0.0/0", Public: true, Everyone: true,
+				Owners: []vpc.VPC{prodSide, devSide}, Unknown: true}}}}},
+		// no finding, but the caller sees the rule
+		{"open to everyone, only IPv6", lab + group(prod, prodVPC, https) + group(extra, prodVPC, everyone6), nil, nil,
+			map[string]vpc.Group{extra: {IPv6: []vpc.Rule{{Group: extra, Protocol: "tcp", FromPort: 22, ToPort: 22, Range: "::/0", Public: true, Everyone: true, Unknown: true}}}}},
 		{"only a prefix list", lab + group(prod, prodVPC, https) + group(extra, prodVPC, list), nil, []string{extra},
 			map[string]vpc.Group{extra: {PrefixLists: []string{"pl-00000000000000197"}}}},
 	} {
