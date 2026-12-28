@@ -1,8 +1,6 @@
 package s3
 
 import (
-	"encoding/json/v2"
-	"net/netip"
 	"slices"
 	"strings"
 
@@ -24,7 +22,7 @@ var asText = strings.NewReplacer("*", policydoc.AnyRun, "?", "\x04")
 func publicStatements(doc policydoc.Document, bucketARN string, actions []string, objects bool) []string {
 	var out []string
 	for i, s := range doc.Statement {
-		if s.Effect != policydoc.Allow || !includesAnyone(s) || narrowed(s.Condition) {
+		if s.Effect != policydoc.Allow || !includesAnyone(s) || s.Condition.Narrowed() {
 			continue
 		}
 		reached := reach(s, bucketARN, objects)
@@ -88,64 +86,8 @@ func startsIn(p, prefix string) bool {
 // has no sure value; it never matches, because resource has no "${" then.
 func denied(doc policydoc.Document, action, resource string) bool {
 	return slices.ContainsFunc(doc.Statement, func(s policydoc.Statement) bool {
-		everyone := slices.Contains(s.Principal.AWS, "*") || s.NotPrincipal.Present && !slices.Contains(s.NotPrincipal.AWS, "*")
 		_, covers := s.Allows(action)
-		return s.Effect == policydoc.Deny && everyone && covers && len(s.Condition) == 0 &&
+		return s.Effect == policydoc.Deny && s.Everyone() && covers && len(s.Condition) == 0 &&
 			slices.ContainsFunc(s.Resource, func(p string) bool { return policydoc.Glob(p, resource) })
 	})
-}
-
-// fixedKeys are the condition keys that make a policy non-public when they
-// have fixed values, from "The meaning of public" in the S3 user guide. The
-// aws:Principal keys are its "AWS principal, user, role, or service principal".
-var fixedKeys = map[string]bool{
-	"aws:sourcearn": true, "aws:sourcevpc": true, "aws:sourcevpce": true, "aws:sourceowner": true, "aws:sourceaccount": true,
-	"aws:userid": true, "s3:dataaccesspointarn": true, "s3:dataaccesspointaccount": true,
-	"aws:principalarn": true, "aws:principalaccount": true, "aws:principalorgid": true, "aws:principalorgpaths": true,
-}
-
-// narrowed reports whether c surely keeps out a request from just anyone, by
-// the rule S3 itself uses: a fixed value for one of fixedKeys, or addresses in
-// ranges that are not too wide. Any other condition can be met by anyone, or
-// is not known to stop them.
-func narrowed(c policydoc.Condition) bool {
-	for op, raw := range c {
-		var keys map[string]policydoc.ConditionValues
-		if err := json.Unmarshal(raw, &keys); err != nil {
-			panic(err) // Parse has read it
-		}
-		var fixed func(string) bool
-		counts := func(key string) bool { return fixedKeys[key] }
-		switch strings.TrimPrefix(op, "ForAnyValue:") { // not ForAllValues or ...IfExists: they hold when the key is missing
-		case "StringEquals", "StringEqualsIgnoreCase", "StringLike", "ArnEquals", "ArnLike":
-			fixed = func(v string) bool { return v != "" && !strings.ContainsAny(v, "*?") && !strings.Contains(v, "${") }
-		case "IpAddress":
-			fixed = narrowRange
-			counts = func(key string) bool { return key == "aws:sourceip" }
-		default:
-			continue
-		}
-		for key, values := range keys {
-			if counts(strings.ToLower(key)) && len(values) > 0 && !slices.ContainsFunc(values, func(v any) bool { s, ok := v.(string); return !ok || !fixed(s) }) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// narrowRange reports an address, or a range no wider than S3 accepts as
-// non-public: /8 for IPv4 and /32 for IPv6.
-func narrowRange(v string) bool {
-	if a, err := netip.ParseAddr(v); err == nil {
-		return a.IsValid()
-	}
-	p, err := netip.ParsePrefix(v)
-	switch {
-	case err != nil || p.Addr().Is4In6(): // its bits don't count as IPv4's
-		return false
-	case p.Addr().Is4():
-		return p.Bits() >= 8
-	}
-	return p.Bits() >= 32
 }

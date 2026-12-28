@@ -1,5 +1,5 @@
-// Package policydoc reads AWS policy documents: the JSON that IAM, S3, KMS and
-// SQS policies share. It refuses what does not follow AWS's grammar, so that no
+// Package policydoc reads AWS policy documents: the JSON that IAM, S3,
+// Lambda, KMS and SQS policies share. It refuses what does not follow AWS's grammar, so that no
 // service has to guess what a policy means.
 package policydoc
 
