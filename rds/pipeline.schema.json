@@ -82,7 +82,7 @@
       }
     },
     "RDSSnapshot": {
-      "description": "What Transform promises: obs.v0.1 with closed objects, all facts on every database, real booleans and no nulls.",
+      "description": "What Transform promises: obs.v0.1 with closed objects, real booleans and no nulls.",
       "type": "object",
       "additionalProperties": false,
       "required": ["schema_version", "source", "generated_by", "captured_at", "assets"],
@@ -132,8 +132,12 @@
                       "encryption": {
                         "type": "object",
                         "additionalProperties": false,
-                        "required": ["storage_encrypted"],
-                        "properties": { "storage_encrypted": { "type": "boolean" } }
+                        "properties": {
+                          "storage_encrypted": {
+                            "description": "missing if RDS says false for Aurora: it may be encrypted with a key that AWS owns",
+                            "type": "boolean"
+                          }
+                        }
                       }
                     }
                   }

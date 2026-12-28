@@ -226,6 +226,13 @@ d := snap.Database(instanceARN)                    // engine, cluster, port, wha
 A missing or unknown value is an input error that names the instance or the group.
 So is a group whose rules are NULL: a group without rules has the list `[]`.
 
+`storage_encrypted` is left out, so that Stave calls it undecided, if RDS says
+`false` for an Aurora instance. An Aurora cluster that is encrypted with a key that
+AWS owns, the default of new clusters, shows `false` too. `MaybeAWSOwnedKey` in
+`snap.Database` is then true. Only `StorageEncryptionType` tells the two apart, and
+Steampipe doesn't have it. `true` stays `true`. Stave also reports
+`CTL.RDS.INCOMPLETE.001`, a low finding that says that this field is missing.
+
 `publicly_accessible` alone doesn't mean that anyone can connect: the security
 groups decide that. `Inbound` in `snap.Database` is what the inbound rules of all
 its groups together say about the port of the database. It is not in the
@@ -251,20 +258,19 @@ What to know about the source, Steampipe v1.38.2:
 - A refused call makes the query fail. It never returns an empty column. The columns
   above need `ec2:DescribeSecurityGroups`, `rds:DescribeDBInstances` and, although
   nothing here uses its answer, `rds:DescribeOrderableDBInstanceOptions`.
-- Steampipe itself writes `false` if RDS returns no `PubliclyAccessible` or
+- Steampipe writes `false` if AWS returns no value for `PubliclyAccessible` or
   `StorageEncrypted`, so the snapshot can't show that one was missing.
 - The RDS API also returns Neptune and DocumentDB instances. Steampipe leaves them
   out of `aws_rds_db_instance`, and here one is an input error, because it isn't an
-  RDS database. Steampipe also leaves out Db2 and RDS Custom for Oracle, without a
-  word: they are not judged.
+  RDS database.
+- Steampipe also leaves out Db2 and RDS Custom for Oracle without a message, so these
+  databases are never judged.
 - The local emulator shows each database at `127.0.0.1` with a port of its own. Only
   an endpoint at `amazonaws.com` has the real port, so there the port is not known.
 
 Not covered:
 
-- Encryption with a key that AWS owns: for an Aurora cluster, `StorageEncrypted` is
-  then `false` although the data is encrypted. Only `StorageEncryptionType` tells,
-  and Steampipe doesn't have it. `Cluster` says when to check that.
+- Route tables, subnets and network ACLs: they are not read, see above.
 - Many ranges that cover the internet only together, such as `0.0.0.0/1` and
   `128.0.0.0/1`: they are `some public`.
 

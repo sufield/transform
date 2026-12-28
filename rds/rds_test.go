@@ -202,6 +202,31 @@ func TestEngineAndCluster(t *testing.T) {
 	}
 }
 
+// false on Aurora may be a cluster that is encrypted with a key that AWS owns:
+// the field is left out, and the caller sees why. Nothing else changes.
+func TestAuroraEncryption(t *testing.T) {
+	for engine, isAurora := range map[string]bool{"aurora": true, "aurora-mysql": true, "aurora-postgresql": true, "mysql": false, "postgres": false} {
+		for _, encrypted := range []bool{true, false} {
+			for _, public := range []bool{true, false} {
+				db := newDB(t, "d")
+				// also a MySQL or PostgreSQL instance can be in a cluster
+				exec(t, db, `UPDATE rds_db_instance SET engine = ?, db_cluster_identifier = 'c', publicly_accessible = ?, storage_encrypted = ?`, engine, public, encrypted)
+				unknown := isAurora && !encrypted
+				expected := want(public, encrypted)
+				if unknown {
+					expected = fmt.Sprintf(`{"database":{"access":{"publicly_accessible":%t},"encryption":{},"kind":"rds_instance"}}`, public)
+				}
+				if got := properties(t, db); got != expected {
+					t.Errorf("%s: %s, want %s", engine, got, expected)
+				}
+				if got := run(t, db).Database(arn("d")).MaybeAWSOwnedKey; got != unknown {
+					t.Errorf("%s, encrypted %t: MaybeAWSOwnedKey %t", engine, encrypted, got)
+				}
+			}
+		}
+	}
+}
+
 // Nothing missing or unknown is guessed or read as safe.
 func TestUnreadableRows(t *testing.T) {
 	bad := map[string]map[string]string{"rds_db_instance": {}, "vpc_security_group": {}}

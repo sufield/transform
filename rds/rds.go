@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"io"
+	"strings"
 
 	"github.com/sufield/transform"
 )
@@ -21,8 +22,16 @@ type Options struct {
 // Database is what the observation doesn't say about one database instance.
 type Database struct {
 	Engine  string // as RDS names it, such as mysql or aurora-mysql
-	Cluster string // the cluster it belongs to, which decides its encryption; "" if none
-	Port    int    // 0 if the snapshot doesn't have it
+	Cluster string // the cluster it belongs to, "" if none
+
+	// MaybeAWSOwnedKey is why storage_encrypted is not in the observation: RDS
+	// says false for an Aurora cluster that is encrypted with a key that AWS
+	// owns, the default of new clusters, as for one that isn't encrypted. Only
+	// StorageEncryptionType tells, and the snapshot doesn't have it.
+	// https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DBCluster.html
+	MaybeAWSOwnedKey bool
+
+	Port int // 0 if the snapshot doesn't have it
 
 	// Inbound is what the rules of all its security groups together say about
 	// Port. It is the widest answer in Rules.
@@ -69,8 +78,13 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 		}
 		d, seen := snap.databases[arn.String]
 		if !seen {
-			d = Database{Engine: engine.String, Cluster: cluster.String, Port: int(port.Int64), Inbound: NoPublic}
-			snap.assets = append(snap.assets, asset(arn.String, public.Bool, encrypted.Bool))
+			d = Database{Engine: engine.String, Cluster: cluster.String, Port: int(port.Int64), Inbound: NoPublic,
+				MaybeAWSOwnedKey: strings.HasPrefix(engine.String, "aurora") && !encrypted.Bool}
+			encryption := map[string]any{}
+			if !d.MaybeAWSOwnedKey {
+				encryption["storage_encrypted"] = encrypted.Bool
+			}
+			snap.assets = append(snap.assets, asset(arn.String, public.Bool, encryption))
 		}
 		r := Rule{group.String, protocol.String, int(from.Int64), int(to.Int64), peer.String, NotCertain}
 		counts := !known.Bool // what a group that isn't in the snapshot lets in, nobody knows
@@ -101,13 +115,14 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 	return snap, nil
 }
 
-// asset is one database instance. StorageEncrypted is written as RDS returns it.
-func asset(arn string, public, encrypted bool) transform.Asset {
+// asset is one database instance. encryption is empty if storage_encrypted can't
+// be told.
+func asset(arn string, public bool, encryption map[string]any) transform.Asset {
 	return transform.Asset{ID: arn, Type: "aws_rds_instance", Vendor: "aws",
 		Properties: map[string]any{"database": map[string]any{
 			"kind":       "rds_instance",
 			"access":     map[string]any{"publicly_accessible": public},
-			"encryption": map[string]any{"storage_encrypted": encrypted},
+			"encryption": encryption,
 		}}}
 }
 

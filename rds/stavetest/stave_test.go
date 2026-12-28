@@ -25,6 +25,8 @@ import (
 const (
 	public  = "CTL.RDS.PUBLIC.001"
 	encrypt = "CTL.RDS.ENCRYPT.001"
+	// reported wherever storage_encrypted is left out
+	incomplete = "CTL.RDS.INCOMPLETE.001"
 
 	// What Steampipe returned for TerraGoat's database on the emulator, before
 	// and after modify-db-instance --no-publicly-accessible, for its security
@@ -48,6 +50,9 @@ var (
 	after  = row(lab, "mysql", "NULL", 36817, 0, 0, labGroup)
 	good   = row(fine, "postgres", "NULL", 43347, 0, 1, labGroup)
 	member = row(aurora, "aurora-mysql", "'p-aur'", 36499, 0, 0, auroraGroup)
+	// not from the emulator: the same instance, public, and then also encrypted
+	publicMember    = row(aurora, "aurora-mysql", "'p-aur'", 36499, 1, 0, auroraGroup)
+	encryptedMember = row(aurora, "aurora-mysql", "'p-aur'", 36499, 1, 1, auroraGroup)
 )
 
 func arn(name string) string { return "arn:aws:rds:us-west-2:000000000000:db:" + name }
@@ -86,25 +91,30 @@ func newDB(t *testing.T, fixture string) *sql.DB {
 func TestFindings(t *testing.T) {
 	const sg = "sg-0000000000000016f"
 	inVPC := rds.Rule{Group: sg, Protocol: "tcp", FromPort: 3306, ToPort: 3306, Peer: "172.16.0.0/16", Inbound: rds.NoPublic}
+	unseen := []rds.Rule{{Group: "sg-d6ada7e0a9b9e3957", Inbound: rds.NotCertain}}
 	for _, c := range []struct {
 		name, fixture string
 		assets        []string // databases in the output
 		want          []string // findings, as control and database
+		undecided     []string // the same for public and encrypt, if Stave can't tell
 		databases     map[string]rds.Database
 	}{
 		{"the lab, beside a database that is fine", before + good + group(sg, labRules), []string{fine, lab},
-			[]string{encrypt + " " + lab, public + " " + lab},
+			[]string{encrypt + " " + lab, public + " " + lab}, nil,
 			map[string]rds.Database{lab: {Engine: "mysql", Inbound: rds.NoPublic, Rules: []rds.Rule{inVPC}}}},
 		{"the lab after the fix", after + good + group(sg, labRules), []string{fine, lab},
-			[]string{encrypt + " " + lab},
+			[]string{encrypt + " " + lab}, nil,
 			map[string]rds.Database{lab: {Engine: "mysql", Inbound: rds.NoPublic, Rules: []rds.Rule{inVPC}}}},
-		{"an Aurora instance", member + group(sg, labRules), []string{aurora},
-			[]string{encrypt + " " + aurora},
-			map[string]rds.Database{aurora: {Engine: "aurora-mysql", Cluster: "p-aur", Inbound: rds.NotCertain,
-				Rules: []rds.Rule{{Group: "sg-d6ada7e0a9b9e3957", Inbound: rds.NotCertain}}}}},
+		// neither a finding nor a pass of encrypt: it may have a key that AWS owns
+		{"an Aurora instance", member + group(sg, labRules), []string{aurora}, []string{incomplete + " " + aurora}, []string{encrypt + " " + aurora},
+			map[string]rds.Database{aurora: {Engine: "aurora-mysql", Cluster: "p-aur", MaybeAWSOwnedKey: true, Inbound: rds.NotCertain, Rules: unseen}}},
+		{"a public Aurora instance", publicMember + group(sg, labRules), []string{aurora}, []string{incomplete + " " + aurora, public + " " + aurora}, []string{encrypt + " " + aurora},
+			map[string]rds.Database{aurora: {Engine: "aurora-mysql", Cluster: "p-aur", MaybeAWSOwnedKey: true, Inbound: rds.NotCertain, Rules: unseen}}},
+		{"a public Aurora instance, surely encrypted", encryptedMember + group(sg, labRules), []string{aurora}, []string{public + " " + aurora}, nil,
+			map[string]rds.Database{aurora: {Engine: "aurora-mysql", Cluster: "p-aur", Inbound: rds.NotCertain, Rules: unseen}}},
 		// the emulator's port isn't the database's: not certain, never "no public"
 		{"open to everyone on some ports", before + group(sg, openRules), []string{lab},
-			[]string{encrypt + " " + lab, public + " " + lab},
+			[]string{encrypt + " " + lab, public + " " + lab}, nil,
 			map[string]rds.Database{lab: {Engine: "mysql", Inbound: rds.NotCertain, Rules: []rds.Rule{
 				{Group: sg, Protocol: "tcp", FromPort: 3000, ToPort: 4000, Peer: "0.0.0.0/0", Inbound: rds.NotCertain},
 				{Group: sg, Protocol: "tcp", FromPort: 3000, ToPort: 4000, Peer: "10.0.0.0/8", Inbound: rds.NoPublic},
@@ -156,20 +166,24 @@ func TestFindings(t *testing.T) {
 				chains = append(chains, string(f.ChainID)+" "+id(string(f.AssetID)))
 			}
 			// Stave keeps these apart from the findings and from the passes.
-			var lacking []string
+			var lacking, undecided []string
 			for _, f := range a.Indeterminate {
 				lacking = append(lacking, string(f.ControlID))
 				if f.ControlID == public || f.ControlID == encrypt {
-					t.Errorf("undecided: %s %s", f.ControlID, f.AssetID)
+					undecided = append(undecided, string(f.ControlID)+" "+id(string(f.AssetID)))
 				}
 			}
 			slices.Sort(got)
 			slices.Sort(chains)
 			slices.Sort(lacking)
-			// This Stave release reports the chain without knowing if the engine is
-			// end of life. A later one requires CTL.RDS.ENGINE.EOL.001: then no chain.
+			if !slices.Equal(undecided, c.undecided) {
+				t.Errorf("undecided %v, want %v", undecided, c.undecided)
+			}
+			// Changes with the next Stave version: this one reports the chain
+			// without knowing if the engine is end of life. The next one requires
+			// CTL.RDS.ENGINE.EOL.001 and reports none, so wantChains goes.
 			var wantChains []string
-			if len(c.want) == 2 {
+			if slices.Contains(c.want, public+" "+lab) {
 				wantChains = []string{"eol_database_phi_exposure " + lab}
 			}
 			if !slices.Equal(got, c.want) || !slices.Equal(chains, wantChains) {

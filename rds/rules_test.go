@@ -103,6 +103,32 @@ func TestAllGroupsTogether(t *testing.T) {
 	}
 }
 
+// The port of an endpoint at AWS is the database's, also if it isn't the
+// engine's usual one. The same row at another address has no known port.
+func TestPortAtAWS(t *testing.T) {
+	for address, port := range map[string]int{
+		"d.abc.us-east-1.rds.amazonaws.com":     5555,
+		"d.abc.us-gov-west-1.rds.amazonaws.com": 5555,
+		"d.abc.rds.cn-north-1.amazonaws.com.cn": 5555,
+		"127.0.0.1":                             0,
+	} {
+		for ports, atAWS := range map[string]Inbound{"5555": Anyone, "3306": NoPublic} {
+			want := atAWS
+			if port == 0 {
+				want = NotCertain
+			}
+			db := newDB(t, "d")
+			exec(t, db, `UPDATE vpc_security_group SET ip_permissions = ?`, "["+permission("tcp", ports, "0.0.0.0/0")+"]")
+			exec(t, db, `UPDATE rds_db_instance SET endpoint_address = ?, endpoint_port = 5555`, address)
+			got := run(t, db).Database(arn("d"))
+			t.Logf("%s:5555, port %s open to 0.0.0.0/0: Port %d, %s", address, ports, got.Port, got.Inbound)
+			if got.Port != port || got.Inbound != want {
+				t.Errorf("%s, rule for %s: %+v, want port %d, %s", address, ports, got, port, want)
+			}
+		}
+	}
+}
+
 // Without the port, a rule for some ports may or may not count. The local
 // emulator reports a port of its own, behind an address that isn't at AWS.
 func TestPortUnknown(t *testing.T) {
