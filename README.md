@@ -11,10 +11,12 @@ transform/            shared: stage contracts, ContractError, obs.v0.1 envelope
   pipeline.schema.json
 iam/                  IAM privilege escalation
 ec2/                  public EC2 instances that still allow IMDSv1
+s3/                   S3 buckets that anyone can read or list
+internal/policydoc/   the strict parser of AWS policy JSON, for iam and s3
 ```
 
-Services import the root package, never the reverse. A new service (s3/,
-kms/) is a sibling of iam/ and ec2/; they never import each other.
+Services import the root package, never the reverse. A new service (kms/) is
+a sibling of iam/, ec2/ and s3/; they never import each other.
 
 ## iam
 
@@ -113,6 +115,47 @@ r, err := snap.Reader()                            // obs.v0.1 JSON, for stave.A
 tokens are required or the metadata service is off. A missing or unknown state,
 `HttpTokens` or `HttpEndpoint` is an input error that names the instance.
 
+## s3
+
+Reads S3 buckets from SQLite (`s3_bucket`, `s3_account_settings`,
+`_snapshot_meta`) and writes one `aws_s3_bucket` asset for each. `s3/transform.sql`
+reads the rows, `s3/policy.go` the bucket policies.
+
+```go
+snap, err := s3.Transform(ctx, db, s3.Options{}) // db: *sql.DB on the snapshot
+r, err := snap.Reader()                          // obs.v0.1 JSON, for stave.Apply
+ways := snap.Grants(bucketARN)                   // each open way in: field, policy or acl, statement
+```
+
+```json
+{"storage":{"access":{"public_read":true,"public_list":true}}}
+```
+
+Both fields are about anyone on the internet, without credentials:
+
+- `public_read`: the bucket policy lets them read objects, and
+  `RestrictPublicBuckets` is off.
+- `public_list`: the same for the list of objects, or the ACL gives them READ or
+  FULL_CONTROL and `IgnorePublicAcls` is off. READ on a bucket is its list, never
+  the content of its objects.
+- The other two settings, `BlockPublicAcls` and `BlockPublicPolicy`, only refuse
+  new public grants. They close nothing that is open.
+- A setting counts if it is on for the bucket or for the account.
+- A `Condition` closes a statement only with a fixed value that S3 itself accepts
+  as non-public, such as one VPC or a narrow IP range. A `Deny` closes one only if
+  it has no `Condition` and covers all of it. What is not certain counts as open.
+- A missing or unknown setting, ACL, ownership rule or policy is an input error
+  that names the bucket.
+
+What the snapshot can't tell, the caller can see:
+
+- `snap.AccountSettingsRead` is false if `s3_account_settings` has no row. The
+  bucket is then judged alone, and the account may still close it.
+- `snap.ObjectACLs` lists the buckets whose objects can have a public ACL of their
+  own. The snapshot has no object ACLs.
+
+Access points and grants to every AWS account (`AuthenticatedUsers`) are not read.
+
 ## Build and test
 
 Standard library only; the caller picks the SQLite driver (the app uses cgo
@@ -120,9 +163,9 @@ Standard library only; the caller picks the SQLite driver (the app uses cgo
 `go test ./...` needs no emulator and checks that every package imports only
 the standard library and this module.
 
-`ec2/stavetest` runs ec2's output through Stave. It is its own module, so that
-this one never lists Stave, and needs its own command:
-`cd ec2/stavetest && go test ./...`. CI runs both.
+`ec2/stavetest` and `s3/stavetest` run the output through Stave. Each is its own
+module, so that this one never lists Stave, and needs its own command:
+`cd ec2/stavetest && go test ./...`. CI runs all of them.
 
 The privesc app uses this module through a
 `replace github.com/sufield/transform => <path to this checkout>` line in its
