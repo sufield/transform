@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sufield/transform/internal/policydoc"
 )
 
 // dateKeys are the condition keys the snapshot can decide: both read the
@@ -42,7 +44,7 @@ func decideDate(op, key string, raw json.RawMessage, now time.Time) (holds, deci
 	if !dateKeys[strings.ToLower(key)] {
 		return false, false
 	}
-	vals, err := oneOrMany[string](jsontext.NewDecoder(bytes.NewReader(raw)), `"`)
+	vals, err := policydoc.OneOrMany[string](jsontext.NewDecoder(bytes.NewReader(raw)), `"`)
 	if err != nil {
 		return false, false
 	}
@@ -84,7 +86,7 @@ func denied(p principal, action, resource string, now time.Time) (bool, []string
 			if s.Effect != effectDeny {
 				continue
 			}
-			if _, ok := allows(s, action); !ok {
+			if _, ok := s.Allows(action); !ok {
 				continue
 			}
 			covered, variables := reach(s, p, resource)
@@ -115,7 +117,7 @@ func boundaryAllows(p principal, action, resource string, now time.Time) bool {
 		if s.Effect != effectAllow {
 			continue
 		}
-		if _, ok := allows(s, action); !ok {
+		if _, ok := s.Allows(action); !ok {
 			continue
 		}
 		if ok, _ := reach(s, p, resource); !ok {
@@ -154,7 +156,7 @@ func isAdmin(p principal, now time.Time) bool {
 	admin := false
 	for _, pol := range p.policies {
 		for _, s := range pol.Doc.Statement {
-			if s.Effect == effectDeny && !s.idle() {
+			if s.Effect == effectDeny && !s.Idle() {
 				return false
 			}
 		}

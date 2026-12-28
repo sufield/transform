@@ -173,7 +173,7 @@ func conditionKeys(s statement) []string {
 			var vs []string
 			for _, v := range values {
 				text := fmt.Sprint(v)
-				vs = append(vs, fmt.Sprintf("%q %t", text, s.variables && strings.Contains(text, "${")))
+				vs = append(vs, fmt.Sprintf("%q %t", text, s.Variables && strings.Contains(text, "${")))
 			}
 			slices.Sort(vs)
 			out = append(out, fmt.Sprintf("%q %q %s", strings.ToLower(op), strings.ToLower(key), vs))

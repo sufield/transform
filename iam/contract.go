@@ -10,17 +10,18 @@ import (
 	"strings"
 
 	"github.com/sufield/transform"
+	"github.com/sufield/transform/internal/policydoc"
 )
 
 // Input error codes, as the spec's validation rules name them.
 const (
 	codeInputShape           = "E_INPUT_SHAPE"
 	codePolicyNotInInput     = "E_POLICY_NOT_IN_INPUT"
-	codeDocumentInvalid      = "E_POLICY_DOCUMENT_INVALID"
-	codeStatementEffect      = "E_STATEMENT_EFFECT"
-	codeStatementNoAction    = "E_STATEMENT_NO_ACTION"
-	codeStatementNoResource  = "E_STATEMENT_NO_RESOURCE"
-	codeStatementNoPrincipal = "E_STATEMENT_NO_PRINCIPAL"
+	codeDocumentInvalid      = policydoc.CodeInvalid
+	codeStatementEffect      = policydoc.CodeEffect
+	codeStatementNoAction    = policydoc.CodeNoAction
+	codeStatementNoResource  = policydoc.CodeNoResource
+	codeStatementNoPrincipal = policydoc.CodeNoPrincipal
 	codeDefaultMissing       = "E_DEFAULT_VERSION_MISSING"
 	codeGroupNotInInput      = "E_GROUP_NOT_IN_INPUT"
 	codeListMayBeCut         = "E_LIST_MAY_BE_CUT"
@@ -188,7 +189,7 @@ func checkStatementCounts(ctx context.Context, db *sql.DB, got map[string]polici
 		diff[k] = n
 	}
 	err := query(ctx, db, applyingPoliciesSQL, func(c []sql.NullString) error {
-		text, err := decodeDocument(c[4].String)
+		text, err := policydoc.Decode(c[4].String)
 		if err != nil {
 			return err
 		}

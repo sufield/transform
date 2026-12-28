@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sufield/transform"
+	"github.com/sufield/transform/internal/policydoc"
 )
 
 // Options tunes Transform. The zero value uses the embedded path catalog.
@@ -37,7 +38,7 @@ type Grant struct {
 	Latent              string   `json:"latent,omitempty"` // covers every resource of a type, none exists yet
 	UndecidedConditions []string `json:"undecided_conditions,omitempty"`
 	StatementIndex      int      `json:"-"` // the statement's position in the policy, from 0: two statements can share a Sid
-	Match               string   `json:"-"` // how the statement covers the action: "named", "wildcard" or "not_action"; see allows
+	Match               string   `json:"-"` // how the statement covers the action: "named", "wildcard" or "not_action"; see Statement.Allows
 	reach               bool     // a grant of the path's first action, the one that must reach a target
 }
 
@@ -170,8 +171,8 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 	snap := &Snapshot{CapturedAt: meta.CapturedAt, AccountID: meta.AccountID, ToolVersion: opt.ToolVersion, CollectedBy: opt.CollectedBy, paths: opt.Paths, source: meta.Source,
 		evidence: map[string]map[string][]Grant{}, admins: map[string]bool{}, documents: map[string]string{}}
 	for _, r := range acct.roleTrust {
-		if r.trust.text != "" { // no trust policy: nothing to return
-			snap.documents["trust:"+r.arn] = r.trust.text
+		if r.trust.Text != "" { // no trust policy: nothing to return
+			snap.documents["trust:"+r.arn] = r.trust.Text
 		}
 	}
 	for _, p := range principals {
@@ -179,7 +180,7 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 		admin := isAdmin(p, acct.now)
 		snap.admins[p.arn] = admin
 		for _, pol := range p.policies {
-			snap.documents[pol.Source] = pol.Doc.text
+			snap.documents[pol.Source] = pol.Doc.Text
 		}
 		set := func(field, target string, path Path, extra []string) error {
 			var grants []Grant
@@ -314,7 +315,7 @@ func assumeRole(p principal, a *account, accountID string) []Grant {
 		var named, viaAccount []Grant
 		deny := false
 		for i, st := range trust.Statement {
-			match, ok := allows(st, action)
+			match, ok := st.Allows(action)
 			if !ok {
 				continue
 			}
@@ -331,7 +332,7 @@ func assumeRole(p principal, a *account, accountID string) []Grant {
 				if st.Effect != effectAllow {
 					continue
 				}
-				g := Grant{Policy: "trust:" + role, Statement: statementID(st, i), StatementIndex: i, Match: match, Action: action, Targets: []string{role}, UndecidedConditions: undecided, reach: true}
+				g := Grant{Policy: "trust:" + role, Statement: policydoc.StatementID(st, i), StatementIndex: i, Match: match, Action: action, Targets: []string{role}, UndecidedConditions: undecided, reach: true}
 				if self {
 					named = append(named, g)
 				} else if account {
@@ -347,7 +348,7 @@ func assumeRole(p principal, a *account, accountID string) []Grant {
 				if st.Effect != effectAllow {
 					continue
 				}
-				match, ok := allows(st, action)
+				match, ok := st.Allows(action)
 				if !ok {
 					continue
 				}
@@ -356,7 +357,7 @@ func assumeRole(p principal, a *account, accountID string) []Grant {
 					continue
 				}
 				if ok, und := applies(st, a.now); ok {
-					identity = append(identity, Grant{Policy: pol.Source, Statement: statementID(st, i), StatementIndex: i, Match: match, Action: action, Targets: []string{role}, UndecidedConditions: slices.Concat(und, variables, denyUndecided), reach: true})
+					identity = append(identity, Grant{Policy: pol.Source, Statement: policydoc.StatementID(st, i), StatementIndex: i, Match: match, Action: action, Targets: []string{role}, UndecidedConditions: slices.Concat(und, variables, denyUndecided), reach: true})
 				}
 			}
 		}
@@ -458,7 +459,7 @@ func evaluate(p principal, actions []string, candidates []string, latent func(st
 				if s.Effect != effectAllow {
 					continue
 				}
-				match, ok := allows(s, action)
+				match, ok := s.Allows(action)
 				if !ok {
 					continue
 				}
@@ -466,7 +467,7 @@ func evaluate(p principal, actions []string, candidates []string, latent func(st
 				if !ok {
 					continue
 				}
-				grant := Grant{Policy: pol.Source, Statement: statementID(s, i), StatementIndex: i, Match: match, Action: action}
+				grant := Grant{Policy: pol.Source, Statement: policydoc.StatementID(s, i), StatementIndex: i, Match: match, Action: action}
 				if match == "not_action" {
 					grant.Action += " (NotAction)" // in obs.v0.1 since before Match; assumeRole's grants never had it
 				}
@@ -547,37 +548,10 @@ func targetSet(gs []Grant) []string {
 	return slices.Compact(out)
 }
 
-// allows reports whether statement s covers action, through Action or as an
-// Allow with NotAction that does not list it. It returns how, as Grant.Match:
-//
-//	named       every pattern that covers it is the action's exact name
-//	wildcard    at least one covers it through * or ?
-//	not_action  a NotAction that does not list it
-func allows(s statement, action string) (match string, ok bool) {
-	for _, pat := range s.Action {
-		if !actionMatches(pat, action) {
-			continue
-		}
-		if strings.ToLower(pat) != strings.ToLower(action) {
-			return "wildcard", true
-		}
-		match = "named"
-	}
-	if match != "" || len(s.NotAction) == 0 {
-		return match, match != ""
-	}
-	for _, pat := range s.NotAction {
-		if actionMatches(pat, action) {
-			return "", false
-		}
-	}
-	return "not_action", true
-}
-
 // reach reports whether statement s applies to resource for p, through
 // Resource or NotResource, and the variables that leave it undecided.
 func reach(s statement, p principal, resource string) (bool, []string) {
-	resource = plain.Replace(resource)
+	resource = policydoc.Plain.Replace(resource)
 	return covers(s, p, func(pattern string) bool { return glob(pattern, resource) })
 }
 
@@ -847,7 +821,7 @@ func loadAccount(ctx context.Context, db *sql.DB, principals []principal, bad *t
 			if st.Effect != effectAllow {
 				continue
 			}
-			if _, ok := allows(st, "sts:AssumeRole"); !ok {
+			if _, ok := st.Allows("sts:AssumeRole"); !ok {
 				continue
 			}
 			for _, svc := range st.Principal.Service {
