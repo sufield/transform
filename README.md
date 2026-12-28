@@ -12,11 +12,12 @@ transform/            shared: stage contracts, ContractError, obs.v0.1 envelope
 iam/                  IAM privilege escalation
 ec2/                  public EC2 instances that still allow IMDSv1
 s3/                   S3 buckets that anyone can read or list
-internal/policydoc/   the strict parser of AWS policy JSON, for iam and s3
+lambda/               Lambda function URLs that take unsigned requests
+internal/policydoc/   the strict parser of AWS policy JSON, for iam, s3 and lambda
 ```
 
 Services import the root package, never the reverse. A new service (kms/) is
-a sibling of iam/, ec2/ and s3/; they never import each other.
+a sibling of iam/, ec2/, s3/ and lambda/; they never import each other.
 
 ## iam
 
@@ -93,8 +94,8 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
   more.
 - Transform refuses a policy that doesn't follow AWS's grammar, such as one with
   a misspelled or repeated key: it is an input error that names the policy.
-- `internal/policydoc` parses AWS policy JSON, for iam and s3. KMS and SQS
-  policies use the same grammar.
+- `internal/policydoc` parses AWS policy JSON, for iam, s3 and lambda. KMS and
+  SQS policies use the same grammar.
 
 ## ec2
 
@@ -160,6 +161,51 @@ Not covered:
 - Grants to every AWS account (`AuthenticatedUsers`): they are not reported,
   because they need credentials.
 
+## lambda
+
+Reads Lambda functions from SQLite (`lambda_function`, `lambda_alias`,
+`_snapshot_meta`) and writes one `aws_lambda_function` asset for each function.
+`lambda/transform.sql` reads the rows, `lambda/policy.go` the policies.
+
+```go
+snap, err := lambda.Transform(ctx, db, lambda.Options{}) // db: *sql.DB on the snapshot
+r, err := snap.Reader()                                  // obs.v0.1 JSON, for stave.Apply
+urls := snap.URLs(functionARN)                           // each URL: alias, AuthType, what the policy says
+```
+
+```json
+{"compute":{"kind":"function","function_url":{"configured":true,"auth_type_none":true}}}
+```
+
+- `configured`: the function or one of its aliases has a URL. Steampipe shows the
+  URL of an alias only in `aws_lambda_alias`: the function's own row says NULL, as
+  if there were none. So `lambda_alias` is part of the snapshot.
+- `auth_type_none`: at least one of those URLs has AuthType `NONE`. It is left out
+  if there is no URL.
+- NULL in `url_config` or `policy` means none, never "not read": capture must fail
+  on a refused call. Any other value without a known AuthType is an input error
+  that names the function or alias, and so is an unreadable policy.
+
+`Access` in `snap.URLs` is not in the observation. It is what the resource-based
+policy says about callers without credentials when AuthType is `NONE`:
+
+- `open`: everyone has both `lambda:InvokeFunctionUrl` and `lambda:InvokeFunction`.
+- `not open`: surely not. Lambda answers 403, although AuthType is `NONE`.
+- `not certain`: the snapshot can't tell. Examples: only `lambda:InvokeFunctionUrl`
+  is granted (AWS requires both for URLs made since October 2025, and doesn't say
+  if older ones work without the second), or a `Condition` that may or may not be
+  met. For the URL of an alias, what the function's own policy says is never more
+  than this.
+
+With AuthType `AWS_IAM`, `Access` says who would get in if `NONE` came back.
+
+`compute.kind` makes Stave run its other Lambda controls too. They lack their
+fields, so they are undecided, and `CTL.LAMBDA.INCOMPLETE.001` is reported for every
+function. `go test -v` in `lambda/stavetest` lists them.
+
+Not covered: an organization's own policies (SCPs and RCPs), which can also stop a
+caller.
+
 ## Build and test
 
 Standard library only; the caller picks the SQLite driver (the app uses cgo
@@ -167,8 +213,9 @@ Standard library only; the caller picks the SQLite driver (the app uses cgo
 `go test ./...` needs no emulator and checks that every package imports only
 the standard library and this module.
 
-`ec2/stavetest` and `s3/stavetest` run the output through Stave. Each is its own
-module, so that this one never lists Stave, and needs its own command:
+`ec2/stavetest`, `lambda/stavetest` and `s3/stavetest` run the output through
+Stave. Each is its own module, so that this one never lists Stave, and needs its
+own command:
 `cd ec2/stavetest && go test ./...`. CI runs all of them.
 
 The privesc app uses this module through a

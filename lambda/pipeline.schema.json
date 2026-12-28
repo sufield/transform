@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:transform:schema:lambda:v0.1",
+  "title": "lambda pipeline stage contracts",
+  "description": "Transform: CapturedLambda in, LambdaSnapshot out. A failure is reported as the root package's ContractError.",
+  "$defs": {
+    "FunctionARN": {
+      "type": "string",
+      "pattern": "^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:function:[^:]+$"
+    },
+    "URLConfig": {
+      "description": "the answer of GetFunctionUrlConfig; null if there is no URL",
+      "type": ["object", "null"],
+      "required": ["AuthType"],
+      "properties": { "AuthType": { "enum": ["NONE", "AWS_IAM"] } }
+    },
+    "Policy": {
+      "description": "the resource-based policy, null if there is none; Transform checks its grammar",
+      "type": ["object", "null"]
+    },
+    "CapturedLambda": {
+      "description": "The snapshot tables as one document: each table's rows, nulls included. JSON-text columns appear as JSON values.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lambda_function", "lambda_alias", "_snapshot_meta"],
+      "properties": {
+        "lambda_function": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "arn", "account_id", "region", "url_config", "policy"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "arn": { "$ref": "#/$defs/FunctionARN" },
+              "account_id": { "type": "string", "pattern": "^[0-9]{12}$" },
+              "region": { "type": "string", "minLength": 1 },
+              "url_config": { "$ref": "#/$defs/URLConfig" },
+              "policy": { "$ref": "#/$defs/Policy" }
+            }
+          }
+        },
+        "lambda_alias": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "function_name", "alias_arn", "account_id", "region", "url_config", "policy"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "function_name": { "type": "string", "minLength": 1 },
+              "alias_arn": { "type": "string", "pattern": "^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:function:[^:]+:[^:]+$" },
+              "account_id": { "type": "string", "pattern": "^[0-9]{12}$" },
+              "region": { "type": "string", "minLength": 1 },
+              "url_config": { "$ref": "#/$defs/URLConfig" },
+              "policy": { "$ref": "#/$defs/Policy" }
+            }
+          }
+        },
+        "_snapshot_meta": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["captured_at", "account_id", "plugin_version", "schema_version"],
+            "properties": {
+              "captured_at": { "type": "string", "format": "date-time" },
+              "account_id": { "type": "string", "pattern": "^[0-9]{12}$" },
+              "plugin_version": { "type": "string" },
+              "schema_version": { "const": 1 }
+            }
+          }
+        }
+      }
+    },
+    "LambdaSnapshot": {
+      "description": "What Transform promises: obs.v0.1 with closed objects, all facts on every function, real booleans and no nulls.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "source", "generated_by", "captured_at", "assets"],
+      "properties": {
+        "schema_version": { "const": "obs.v0.1" },
+        "source": { "const": "deployed" },
+        "generated_by": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source_type", "tool", "provider"],
+          "properties": {
+            "source_type": { "const": "steampipe.sqlite" },
+            "tool": { "const": "lambda-transform" },
+            "provider": { "const": "aws" },
+            "tool_version": { "type": "string", "minLength": 1 },
+            "collected_by": { "type": "string", "minLength": 1 }
+          }
+        },
+        "captured_at": { "type": "string", "format": "date-time" },
+        "assets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "type", "vendor", "properties"],
+            "properties": {
+              "id": { "$ref": "#/$defs/FunctionARN" },
+              "type": { "const": "aws_lambda_function" },
+              "vendor": { "const": "aws" },
+              "properties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["compute"],
+                "properties": {
+                  "compute": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "function_url"],
+                    "properties": {
+                      "kind": { "const": "function" },
+                      "function_url": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["configured"],
+                        "properties": {
+                          "configured": {
+                            "description": "the function or one of its aliases has a function URL",
+                            "type": "boolean"
+                          },
+                          "auth_type_none": {
+                            "description": "at least one of those URLs has AuthType NONE; there only if configured is true",
+                            "type": "boolean"
+                          }
+                        },
+                        "if": { "properties": { "configured": { "const": true } } },
+                        "then": { "required": ["auth_type_none"] },
+                        "else": { "properties": { "auth_type_none": false } }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
