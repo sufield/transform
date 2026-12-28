@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sufield/transform"
+	"github.com/sufield/transform/internal/sgrule"
 )
 
 //go:embed transform.sql
@@ -57,7 +58,7 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, transformSQL)
+	rows, err := db.QueryContext(ctx, sgrule.SQL+transformSQL)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +95,7 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 				bad.Add("E_RULE_UNREADABLE", "%s: security group %s lets in %q, which is not a range", arn.String, r.Group, r.Peer)
 			}
 			var sure bool
-			if counts, sure = r.covers(d.Port); sure || says == NoPublic {
+			if counts, sure = sgrule.Covers(r.Protocol, r.FromPort, r.ToPort, d.Port); sure || says == NoPublic {
 				r.Inbound = says
 			}
 		}

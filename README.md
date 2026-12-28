@@ -15,6 +15,7 @@ s3/                   S3 buckets that anyone can read or list
 lambda/               Lambda function URLs that take unsigned requests
 rds/                  RDS databases that are publicly accessible or not encrypted
 internal/policydoc/   the strict parser of AWS policy JSON, for iam, s3 and lambda
+internal/sgrule/      the inbound rules of security groups, for rds and vpc
 ```
 
 Services import the root package, never the reverse. A new service (kms/) is

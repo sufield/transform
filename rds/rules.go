@@ -37,20 +37,6 @@ var private = []netip.Prefix{
 	netip.MustParsePrefix("fc00::/7"), netip.MustParsePrefix("fe80::/10"),
 }
 
-// covers reports whether r counts for port, and if that is sure. Port 0 is
-// unknown: then only a rule for all ports is sure.
-func (r Rule) covers(port int) (counts, sure bool) {
-	switch {
-	case r.Protocol == "-1":
-		return true, true
-	case r.Protocol != "tcp": // every RDS engine speaks TCP
-		return false, true
-	case port == 0:
-		return true, r.FromPort == 0 && r.ToPort == 65535
-	}
-	return r.FromPort <= port && port <= r.ToPort, true
-}
-
 // says reads the peer of r. ok is false if it isn't one that AWS writes.
 func (r Rule) says() (in Inbound, ok bool) {
 	switch r.Peer[:min(3, len(r.Peer))] {

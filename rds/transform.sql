@@ -1,9 +1,9 @@
 -- What the snapshot says about each database instance. One query, one row per
 -- instance, security group and rule (one without a protocol if the group has
 -- no rules or isn't in the snapshot), or, if there is any bad value, only one
--- row for each (code, message). Go adds what the rules say.
+-- row for each (code, message). Go adds what the rules say. It continues
+-- internal/sgrule/rules.sql, which has sg, rule and rule_fault.
 
-WITH
 -- Text that is not a JSON list reads as NULL, which the checks below report.
 instance AS (
   SELECT *,
@@ -19,30 +19,6 @@ instance AS (
 attached AS (
   SELECT DISTINCT i.arn, json_extract(i.groups, g.fullkey || '.VpcSecurityGroupId') AS group_id
     FROM instance i, json_each(i.groups) g
-),
-
-sg AS (
-  SELECT *,
-         CASE WHEN json_valid(ip_permissions) THEN
-           CASE json_type(ip_permissions) WHEN 'array' THEN ip_permissions END
-         END AS permissions
-    FROM vpc_security_group
-),
-permission AS (
-  SELECT sg.group_id, sg.permissions, p.key AS position, p.fullkey AS path,
-         json_extract(sg.permissions, p.fullkey || '.IpProtocol') AS protocol,
-         json_extract(sg.permissions, p.fullkey || '.FromPort') AS from_port,
-         json_extract(sg.permissions, p.fullkey || '.ToPort') AS to_port
-    FROM sg, json_each(sg.permissions) p
-),
--- One row per rule: AWS puts the rules that differ only in their peer together.
-rule AS (
-  SELECT p.group_id, p.position, CASE p.protocol WHEN '6' THEN 'tcp' ELSE p.protocol END AS protocol, p.from_port, p.to_port,
-         json_extract(p.permissions, e.fullkey || CASE list.key
-           WHEN 'IpRanges' THEN '.CidrIp' WHEN 'Ipv6Ranges' THEN '.CidrIpv6'
-           WHEN 'PrefixListIds' THEN '.PrefixListId' ELSE '.GroupId' END) AS peer
-    FROM permission p, json_each(p.permissions, p.path) list, json_each(p.permissions, list.fullkey) e
-   WHERE list.key IN ('IpRanges', 'Ipv6Ranges', 'PrefixListIds', 'UserIdGroupPairs') AND list.type <> 'null'
 ),
 
 -- Missing and unknown values. None is guessed or read as safe.
@@ -77,21 +53,7 @@ fault(code, message) AS (
    WHERE NOT EXISTS (SELECT 1 FROM json_each(i.groups))
       OR EXISTS (SELECT 1 FROM json_each(i.groups) g WHERE coalesce(json_extract(i.groups, g.fullkey || '.VpcSecurityGroupId'), '') NOT GLOB 'sg-?*')
   UNION ALL
-  SELECT 'E_GROUP_TWICE', group_id || ' is stored ' || count(*) || ' times'
-    FROM sg WHERE group_id IS NOT NULL GROUP BY group_id HAVING count(*) > 1
-  UNION ALL
-  -- [] is a group without rules. NULL says that nobody knows.
-  SELECT 'E_RULES_UNKNOWN', coalesce(group_id, '(no group ID)') || ': inbound rules are missing or not a list'
-    FROM sg WHERE permissions IS NULL
-  UNION ALL
-  SELECT 'E_RULE_UNREADABLE', coalesce(p.group_id, '(no group ID)') || ': inbound rule ' || (p.position + 1) || ' has no readable protocol, ports or source'
-    FROM permission p
-   WHERE (typeof(p.protocol) = 'text' AND p.protocol <> ''
-          AND (p.protocol IN ('-1', 'tcp', 'udp', 'icmp', 'icmpv6') OR p.protocol NOT GLOB '*[^0-9]*')) IS NOT 1
-      OR p.protocol IN ('tcp', '6') AND (typeof(p.from_port) = 'integer' AND typeof(p.to_port) = 'integer'
-                                         AND 0 <= p.from_port AND p.from_port <= p.to_port AND p.to_port <= 65535) IS NOT 1
-      OR NOT EXISTS (SELECT 1 FROM rule r WHERE r.group_id IS p.group_id AND r.position = p.position)
-      OR EXISTS (SELECT 1 FROM rule r WHERE r.group_id IS p.group_id AND r.position = p.position AND coalesce(r.peer, '') = '')
+  SELECT code, message FROM rule_fault
 )
 
 SELECT i.arn AS arn, i.publicly_accessible, i.storage_encrypted, i.engine, coalesce(i.db_cluster_identifier, '') AS cluster, coalesce(i.port, 0) AS port,
