@@ -222,6 +222,7 @@ func TestEmptyStatementAppliesToNothing(t *testing.T) {
 			admin := user(t, db, "admin", managed(t, db, "admin", withDeny("*")))
 			bounded := user(t, db, "bounded", managed(t, db, "keys", allow("iam:CreateAccessKey", "*")))
 			setBoundary(t, db, "iam_user", bounded, managed(t, db, "boundary", `{"Statement":[`+stmt("Allow")+`]}`))
+			strong(t, db, user(t, db, "victim"))
 			// privesc2: a version that applies to nothing is not a broader one, nor does it cover one
 			narrow := managed(t, db, "narrow", setDefault)
 			addVersion(t, db, narrow, "v1", false, `{"Statement":[`+stmt("Allow")+`]}`)
@@ -257,8 +258,8 @@ func TestEmptyPrincipalIsNobody(t *testing.T) {
 		stmt := func(effect, who string) string {
 			return `{"Effect":"` + effect + `","Action":"sts:AssumeRole","Principal":` + who + `}`
 		}
-		serviceRole(t, db, "closed", `{"Statement":[`+stmt("Allow", nobody)+`]}`)
-		open := serviceRole(t, db, "open", `{"Statement":[`+stmt("Allow", `{"AWS":"*","Service":"lambda.amazonaws.com"}`)+`,`+stmt("Deny", nobody)+`]}`)
+		strong(t, db, serviceRole(t, db, "closed", `{"Statement":[`+stmt("Allow", nobody)+`]}`))
+		open := strong(t, db, serviceRole(t, db, "open", `{"Statement":[`+stmt("Allow", `{"AWS":"*","Service":"lambda.amazonaws.com"}`)+`,`+stmt("Deny", nobody)+`]}`))
 		s := run(t, db)
 		for _, f := range []string{"assume_role", "passrole_createfunction"} {
 			if got := targets(t, s, u, f); !slices.Equal(got, []string{open}) {

@@ -34,8 +34,8 @@ func TestMatch(t *testing.T) {
 				db := newDB(t)
 				pol := managed(t, db, "p", `{"Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"},{"Effect":"Allow",`+covers+`,"Resource":"*"}]}`)
 				u := user(t, db, "u", pol)
-				user(t, db, "victim")
-				serviceRole(t, db, "r", trustAWS("*"))
+				strong(t, db, user(t, db, "victim"))
+				strong(t, db, serviceRole(t, db, "r", trustAWS("*")))
 				var got []Grant
 				for _, g := range run(t, db).Evidence(u, field) {
 					if g.Policy == pol {
@@ -64,7 +64,7 @@ func TestTrustMatch(t *testing.T) {
 		"star":  {`"Action":["sts:AssumeRole","sts:*"]`, "wildcard"},
 		"not":   {`"NotAction":"sts:TagSession"`, "not_action"},
 	} {
-		arn := serviceRole(t, db, name, `{"Statement":[{"Effect":"Allow","Action":"sts:TagSession","Principal":{"AWS":"`+u+`"}},{"Effect":"Allow",`+c[0]+`,"Principal":{"AWS":"`+u+`"}}]}`)
+		arn := strong(t, db, serviceRole(t, db, name, `{"Statement":[{"Effect":"Allow","Action":"sts:TagSession","Principal":{"AWS":"`+u+`"}},{"Effect":"Allow",`+c[0]+`,"Principal":{"AWS":"`+u+`"}}]}`))
 		want["trust:"+arn] = c[1]
 	}
 	got := map[string]string{}
@@ -85,7 +85,7 @@ func TestSameSid(t *testing.T) {
 	pol := managed(t, db, "p", `{"Statement":[{"Sid":"A","Effect":"Allow","Action":"iam:CreateAccessKey","Resource":"*"},
 		{"Sid":"B","Effect":"Allow","Action":"s3:GetObject","Resource":"*"},{"Sid":"A","Effect":"Allow","Action":"iam:Create*","Resource":"*"}]}`)
 	u := user(t, db, "u", pol)
-	user(t, db, "victim")
+	strong(t, db, user(t, db, "victim"))
 	g := run(t, db).Evidence(u, "create_access_key")
 	if len(g) != 2 || g[0].Statement != "A" || g[1].Statement != "A" || g[0].StatementIndex != 0 || g[1].StatementIndex != 2 ||
 		g[0].Match != "named" || g[1].Match != "wildcard" {

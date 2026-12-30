@@ -48,6 +48,15 @@ func user(t *testing.T, db *sql.DB, name string, attached ...string) string {
 	return arn
 }
 
+// strong gives a user, role or group a permission that nobody else in the tests
+// has, so that taking it over is an escalation.
+func strong(t *testing.T, db *sql.DB, arn string) string {
+	t.Helper()
+	kind, _, _ := strings.Cut(strings.TrimPrefix(arn, acct), "/")
+	exec(t, db, `UPDATE iam_`+kind+` SET inline_policies = json_array(json_object('PolicyName', 'strong', 'PolicyDocument', ?)) WHERE arn = ?`, allow("*", "arn:aws:s3:::secret/*"), arn)
+	return arn
+}
+
 func managed(t *testing.T, db *sql.DB, name, doc string) string {
 	arn := acct + "policy/" + name
 	exec(t, db, `INSERT INTO iam_policy VALUES (?, ?, ?)`, arn, name, doc)
@@ -69,7 +78,7 @@ func TestCreateAccessKeyOpenOnStarResource(t *testing.T) {
 	db := newDB(t)
 	pol := managed(t, db, "p4", `{"Statement":[{"Action":"iam:CreateAccessKey","Effect":"Allow","Resource":"*"}]}`)
 	attacker := user(t, db, "attacker", pol)
-	other := user(t, db, "other")
+	other := strong(t, db, user(t, db, "other"))
 
 	s := run(t, db)
 	g := s.Evidence(attacker, "create_access_key")
@@ -92,7 +101,7 @@ func TestWildcardActionAndScopedResource(t *testing.T) {
 	victim := acct + "user/victim"
 	pol := managed(t, db, "p", `{"Statement":{"Sid":"s1","Action":["iam:Create*"],"Effect":"Allow","Resource":"`+victim+`"}}`)
 	attacker := user(t, db, "attacker", pol)
-	user(t, db, "victim")
+	strong(t, db, user(t, db, "victim"))
 
 	g := run(t, db).Evidence(attacker, "create_access_key")
 	if len(g) != 1 || g[0].Statement != "s1" || !slices.Equal(g[0].Targets, []string{victim}) {
@@ -104,6 +113,7 @@ func TestResourceReachingNoUserStaysClosed(t *testing.T) {
 	db := newDB(t)
 	pol := managed(t, db, "p", `{"Statement":[{"Action":"iam:CreateAccessKey","Effect":"Allow","Resource":"arn:aws:s3:::bucket"}]}`)
 	attacker := user(t, db, "attacker", pol)
+	strong(t, db, user(t, db, "victim"))
 	if g := run(t, db).Evidence(attacker, "create_access_key"); g != nil {
 		t.Fatalf("grants = %+v, want none", g)
 	}
@@ -113,6 +123,7 @@ func TestConditionKeptAndListed(t *testing.T) {
 	db := newDB(t)
 	pol := managed(t, db, "p", `{"Statement":[{"Action":"iam:CreateAccessKey","Effect":"Allow","Resource":"*","Condition":{"Bool":{"aws:MultiFactorAuthPresent":"true"}}}]}`)
 	attacker := user(t, db, "attacker", pol)
+	strong(t, db, user(t, db, "victim"))
 	g := run(t, db).Evidence(attacker, "create_access_key")
 	if len(g) != 1 || !slices.Equal(g[0].UndecidedConditions, []string{"Bool:aws:MultiFactorAuthPresent"}) {
 		t.Fatalf("grants = %+v, want one with the condition listed", g)
@@ -124,6 +135,7 @@ func TestInlinePolicyJoinedInSQL(t *testing.T) {
 	arn := acct + "user/inl"
 	exec(t, db, `INSERT INTO iam_user (arn, name, inline_policies) VALUES (?, 'inl', ?)`, arn,
 		`[{"PolicyName":"keys","PolicyDocument":{"Statement":[{"Action":"iam:CreateAccessKey","Effect":"Allow","Resource":"*"}]}}]`)
+	strong(t, db, user(t, db, "victim"))
 	g := run(t, db).Evidence(arn, "create_access_key")
 	if len(g) != 1 || g[0].Policy != "inline:"+arn+":keys" {
 		t.Fatalf("grants = %+v, want the inline policy", g)
@@ -150,6 +162,7 @@ func TestReaderWritesObsEnvelope(t *testing.T) {
 	db := newDB(t)
 	pol := managed(t, db, "p4", `{"Statement":[{"Action":"iam:CreateAccessKey","Effect":"Allow","Resource":"*"}]}`)
 	attacker := user(t, db, "attacker", pol)
+	strong(t, db, user(t, db, "victim"))
 	exec(t, db, `INSERT INTO iam_role (arn, name, assume_role_policy) VALUES (?, 'r', '{"Statement":[]}')`, acct+"role/r")
 	r, err := run(t, db).Reader()
 	if err != nil {
@@ -173,7 +186,7 @@ func TestReaderWritesObsEnvelope(t *testing.T) {
 	if err := json.Unmarshal(b, &obs); err != nil {
 		t.Fatal(err)
 	}
-	if obs.SchemaVersion != "obs.v0.1" || obs.CapturedAt != "2026-12-23T00:00:00Z" || len(obs.Assets) != 2 {
+	if obs.SchemaVersion != "obs.v0.1" || obs.CapturedAt != "2026-12-23T00:00:00Z" || len(obs.Assets) != 3 {
 		t.Fatalf("envelope = %s", b)
 	}
 	for _, a := range obs.Assets {

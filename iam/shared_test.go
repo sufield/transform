@@ -56,7 +56,7 @@ func TestSharedFieldKeepsBothPaths(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			db := newDB(t)
 			u := user(t, db, "u", withVersions(t, db, "p", statement1(c.actions...)))
-			serviceRole(t, db, "r", trusts(`"lambda.amazonaws.com"`))
+			strong(t, db, serviceRole(t, db, "r", trusts(`"lambda.amazonaws.com"`)))
 			s := run(t, db)
 			grants := s.Evidence(u, c.field)
 			if got := actionsOf(grants); !slices.Equal(got, c.want) || len(grants) != len(c.want) {

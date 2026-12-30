@@ -94,7 +94,8 @@ func policyLists(p principal, admin bool) map[string]any {
 // readVariables returns a Resource pattern of s for glob, its variables
 // replaced as AWS does for p. A variable whose value the snapshot can't tell
 // becomes a *, and is in unknown as "Resource:${...}". It is false when a
-// variable has no value: such a pattern matches nothing.
+// variable has no value: such a pattern matches nothing. For a group, the
+// user's name is unknown.
 func readVariables(s statement, p principal, pattern string) (read string, unknown []string, ok bool) {
 	if !s.Variables || !strings.Contains(pattern, "${") {
 		return pattern, nil, true
@@ -108,7 +109,7 @@ func readVariables(s statement, p principal, pattern string) (read string, unkno
 			return policydoc.Plain.Replace(name)
 		case name == "aws:username" && p.kind == "user":
 			return policydoc.Plain.Replace(p.name)
-		case name == "aws:username" && !strings.ContainsAny(value, "*?"): // AWS doesn't say if those are wildcards in a default
+		case name == "aws:username" && p.kind != "group" && !strings.ContainsAny(value, "*?"): // AWS doesn't say if those are wildcards in a default
 			ok = ok && hasDefault
 			return value
 		}

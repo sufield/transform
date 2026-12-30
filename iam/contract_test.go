@@ -94,6 +94,7 @@ func TestURLEncodedDocument(t *testing.T) {
 	db := newDB(t)
 	enc := "%7B%22Statement%22%3A%5B%7B%22Effect%22%3A%22Allow%22%2C%22Action%22%3A%22iam%3ACreateAccessKey%22%2C%22Resource%22%3A%22%2A%22%7D%5D%7D"
 	u := user(t, db, "u", managed(t, db, "keys", enc))
+	strong(t, db, user(t, db, "victim"))
 	if run(t, db).Evidence(u, "create_access_key") == nil {
 		t.Error("URL-encoded policy was not decoded")
 	}

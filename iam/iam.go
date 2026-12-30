@@ -63,7 +63,7 @@ type Snapshot struct {
 	documents   map[string]string // Grant.Policy -> the policy, decoded
 }
 
-// principal is one user or role with everything SQL joined to it: the
+// principal is one user, role or group with everything SQL joined to it: the
 // tables are combined in the database, never in Go.
 type principal struct {
 	arn, name, kind string
@@ -87,6 +87,9 @@ type account struct {
 	roleTrust            []roleRow
 	trustedBy            map[string][]string // service principal, without China's .cn -> roles whose trust allows it
 	now                  time.Time           // capture time: decides date conditions
+	id                   string
+	principals           map[string]principal // users, roles and groups by ARN
+	assumes              map[string][]string  // see canAssume
 }
 
 // resolvers say which existing resources the path's first action must reach.
@@ -138,8 +141,9 @@ func ownPolicies(p principal) []string {
 
 // latentTypes are the "any resource of a type" targets. When none of that
 // type exists, a grant whose Resource covers the whole type stays open as a
-// latent capability: it applies to the first one created.
-var latentTypes = map[string]string{"user": "user", "other_user": "user", "role": "role", "group": "group", "service_role": "role"}
+// latent capability: it applies to the first one created. Only paths that add
+// permissions themselves have it: for one that compares, no target gives more.
+var latentTypes = map[string]string{"user": "user", "other_user": "user", "role": "role"}
 
 // Transform reads the snapshot tables and decides each principal's escalation paths.
 func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) {
@@ -168,6 +172,7 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 	if acct.now, err = time.Parse(time.RFC3339, meta.CapturedAt); err != nil {
 		return nil, fmt.Errorf("captured_at: %w", err)
 	}
+	acct.id = meta.AccountID
 	snap := &Snapshot{CapturedAt: meta.CapturedAt, AccountID: meta.AccountID, ToolVersion: opt.ToolVersion, CollectedBy: opt.CollectedBy, paths: opt.Paths, source: meta.Source,
 		evidence: map[string]map[string][]Grant{}, admins: map[string]bool{}, documents: map[string]string{}}
 	for _, r := range acct.roleTrust {
@@ -176,6 +181,10 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 		}
 	}
 	for _, p := range principals {
+		if p.kind == "group" {
+			continue // a target, never an asset
+		}
+		more := gives(p, acct)
 		esc := map[string]any{}
 		admin := isAdmin(p, acct.now)
 		snap.admins[p.arn] = admin
@@ -188,10 +197,19 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 			case admin:
 				// already admin: nothing to escalate to, decided closed
 			case target == "trusting_role":
-				grants = assumeRole(p, acct, meta.AccountID)
+				grants = assumeRole(p, acct)
+				if path.Compare {
+					grants = slices.DeleteFunc(grants, func(g Grant) bool { return len(more(g.Targets[0])) == 0 })
+				}
 			case ok:
+				candidates := resolve(acct, p, path)
 				check, probe := latentCheck(meta.AccountID, target, path, p)
-				grants = evaluate(p, path.Actions, resolve(acct, p, path), check, probe, path.SameTarget, acct.now)
+				if path.Compare {
+					check = nil
+					reached := targetSet(evaluate(p, path.Actions, candidates, nil, "", path.SameTarget, acct.now))
+					candidates = slices.DeleteFunc(reached, func(t string) bool { return len(more(t)) == 0 })
+				}
+				grants = evaluate(p, path.Actions, candidates, check, probe, path.SameTarget, acct.now)
 			default:
 				// never omit a path: Stave would report the field as missing data
 				// (indeterminate), so the gap must surface here instead
@@ -303,9 +321,9 @@ func partition(arn string) string {
 //     always blocks;
 //   - a boundary that omits sts:AssumeRole blocks a role named by ARN but
 //     not a user named by ARN (AWS's rule); it always limits identity grants.
-func assumeRole(p principal, a *account, accountID string) []Grant {
+func assumeRole(p principal, a *account) []Grant {
 	const action = "sts:AssumeRole"
-	root := partition(p.arn) + "iam::" + accountID + ":root"
+	root := partition(p.arn) + "iam::" + a.id + ":root"
 	var out []Grant
 	for _, r := range a.roleTrust {
 		role, trust := r.arn, r.trust
@@ -325,7 +343,7 @@ func assumeRole(p principal, a *account, accountID string) []Grant {
 			}
 			for _, who := range st.Principal.AWS {
 				self := who == p.arn
-				account := who == root || who == accountID || who == "*"
+				account := who == root || who == a.id || who == "*"
 				if st.Effect == effectDeny && (self || account) && len(undecided) == 0 {
 					deny = true
 				}
@@ -378,7 +396,7 @@ func assumeRole(p principal, a *account, accountID string) []Grant {
 
 // latentCheck returns, for a target, how to tell that a statement reaching no
 // existing resource still covers resources of that type, and what to call it.
-// nil means the target has no latent form (own_user, own_group, own_policy).
+// nil means the target has no latent form (own_user, own_group, own_policy, group, service_role).
 // probe stands for "a resource of that type" when checking Deny and boundary.
 func latentCheck(accountID, target string, path Path, p principal) (check func(statement) (string, []string), probe string) {
 	if target == "service_resource" {
@@ -406,10 +424,7 @@ func latentCheck(accountID, target string, path Path, p principal) (check func(s
 	}
 	probe = partition(p.arn) + "iam::" + accountID + ":" + typ + "/\x00any" // an ARN no real resource has
 	msg := "covers every " + typ + "; none exists in the snapshot"
-	switch target {
-	case "service_role":
-		msg = "covers every role; none that trusts " + path.Service + " exists in the snapshot"
-	case "other_user":
+	if target == "other_user" {
 		msg = "covers every user; none but the caller exists in the snapshot"
 	}
 	return func(s statement) (string, []string) {
@@ -584,6 +599,8 @@ const principalsSQL = `
 SELECT arn, name, 'user' FROM iam_user
 UNION ALL
 SELECT arn, name, 'role' FROM iam_role
+UNION ALL
+SELECT arn, name, 'group' FROM iam_group
 ORDER BY 1`
 
 const policiesSQL = `
@@ -608,7 +625,13 @@ SELECT u.arn, a.value, pol.policy, pol.name, 'group_policies', gr.arn
   FROM iam_user u, json_each(u.groups) g
   JOIN iam_group gr ON gr.arn = json_extract(g.value, '$.Arn'), json_each(gr.attached_policy_arns) a
   LEFT JOIN iam_policy pol ON pol.arn = a.value
- WHERE g.type = 'object' AND a.type = 'text'`
+ WHERE g.type = 'object' AND a.type = 'text'
+UNION ALL
+SELECT gr.arn, 'inline:' || gr.arn || ':' || json_extract(i.value, '$.PolicyName'), json_extract(i.value, '$.PolicyDocument'), json_extract(i.value, '$.PolicyName'), 'inline_policies', ''
+  FROM iam_group gr, json_each(gr.inline_policies) i WHERE i.type = 'object'
+UNION ALL
+SELECT gr.arn, a.value, pol.policy, a.value, 'attached_policies', ''
+  FROM iam_group gr, json_each(gr.attached_policy_arns) a LEFT JOIN iam_policy pol ON pol.arn = a.value WHERE a.type = 'text'`
 
 // missingGroupsSQL lists memberships of a group the snapshot lacks: the
 // joins above would drop its policies without a word.
@@ -639,14 +662,12 @@ SELECT p.arn, p.permissions_boundary_arn, pol.policy
   LEFT JOIN iam_policy pol ON pol.arn = p.permissions_boundary_arn
  WHERE coalesce(p.permissions_boundary_arn, '') <> ''`
 
-const groupsSQL = `SELECT arn FROM iam_group ORDER BY arn`
-
 const membershipSQL = `
 SELECT u.arn, json_extract(g.value, '$.Arn')
   FROM iam_user u, json_each(u.groups) g WHERE g.type = 'object'
  ORDER BY 1, 2`
 
-// ownPoliciesSQL joins each principal to its customer-managed policies,
+// ownPoliciesSQL joins each principal or group to its customer-managed policies,
 // attached directly or through a group, and each of those to every version
 // (version columns NULL when the snapshot has none). AWS-managed policies
 // cannot get new versions, so they are left out.
@@ -655,6 +676,8 @@ WITH attached(principal, policy_arn) AS (
   SELECT p.arn, a.value FROM iam_user p, json_each(p.attached_policy_arns) a WHERE a.type = 'text'
   UNION
   SELECT p.arn, a.value FROM iam_role p, json_each(p.attached_policy_arns) a WHERE a.type = 'text'
+  UNION
+  SELECT p.arn, a.value FROM iam_group p, json_each(p.attached_policy_arns) a WHERE a.type = 'text'
   UNION
   SELECT u.arn, a.value
     FROM iam_user u, json_each(u.groups) g
@@ -676,7 +699,7 @@ const noDefaultVersionSQL = `SELECT policy_arn FROM iam_policy_version GROUP BY 
 
 const trustSQL = `SELECT arn, assume_role_policy FROM iam_role ORDER BY arn`
 
-// loadPrincipals reads every user and role with the rows SQL joins to it.
+// loadPrincipals reads every user, role and group with the rows SQL joins to it.
 // A bad row is added to bad and loading goes on, so every fault is found.
 func loadPrincipals(ctx context.Context, db *sql.DB, source string, bad *transform.Violations) ([]principal, error) {
 	var out []principal
@@ -691,13 +714,18 @@ func loadPrincipals(ctx context.Context, db *sql.DB, source string, bad *transfo
 	}
 	err = query(ctx, db, policiesSQL, func(cols []sql.NullString) error {
 		owner, source, doc := cols[0].String, cols[1].String, cols[2]
+		ofGroup := cols[4].String == "group_policies" // the group's own row reports a fault, once
 		if !doc.Valid {
-			bad.Add(codePolicyNotInInput, "%s: policy %s not in snapshot", owner, source)
+			if !ofGroup {
+				bad.Add(codePolicyNotInInput, "%s: policy %s not in snapshot", owner, source)
+			}
 			return nil
 		}
 		d, faults := parseDocument(owner+" policy "+source, doc.String, false)
 		if faults != nil {
-			*bad = append(*bad, faults...)
+			if !ofGroup {
+				*bad = append(*bad, faults...)
+			}
 			return nil
 		}
 		p := &out[index[owner]]
@@ -771,19 +799,17 @@ func loadPrincipals(ctx context.Context, db *sql.DB, source string, bad *transfo
 // loadAccount reads what the resolvers need beyond the principals. Each
 // query reads one table; nothing here combines tables.
 func loadAccount(ctx context.Context, db *sql.DB, principals []principal, bad *transform.Violations) (*account, error) {
-	a := &account{trustedBy: map[string][]string{}}
+	a := &account{trustedBy: map[string][]string{}, principals: map[string]principal{}, assumes: map[string][]string{}}
 	for _, p := range principals {
-		if p.kind == "user" {
+		a.principals[p.arn] = p
+		switch p.kind {
+		case "user":
 			a.users = append(a.users, p.arn)
-		} else {
+		case "role":
 			a.roles = append(a.roles, p.arn)
+		case "group":
+			a.groups = append(a.groups, p.arn)
 		}
-	}
-	if err := query(ctx, db, groupsSQL, func(c []sql.NullString) error {
-		a.groups = append(a.groups, c[0].String)
-		return nil
-	}); err != nil {
-		return nil, err
 	}
 	err := query(ctx, db, versionsSQL, func(c []sql.NullString) error {
 		label := "policy " + c[0].String + " version " + c[1].String

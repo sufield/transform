@@ -36,8 +36,8 @@ func TestDenyNarrowsTargets(t *testing.T) {
 	u := user(t, db, "u", managed(t, db, "keys", `{"Statement":[
 		{"Effect":"Allow","Action":"iam:CreateAccessKey","Resource":"*"},
 		{"Effect":"Deny","Action":"iam:CreateAccessKey","Resource":"`+admin+`"}]}`))
-	user(t, db, "admin")
-	bob := user(t, db, "bob")
+	strong(t, db, user(t, db, "admin"))
+	bob := strong(t, db, user(t, db, "bob"))
 	if got := targets(t, run(t, db), u, "create_access_key"); !slices.Equal(got, []string{bob}) {
 		t.Errorf("targets = %v, want all but admin and the caller", got)
 	}
@@ -50,6 +50,7 @@ func TestConditionalDenyKeepsFinding(t *testing.T) {
 	u := user(t, db, "u", managed(t, db, "p", `{"Statement":[
 		{"Effect":"Allow","Action":"iam:CreateAccessKey","Resource":"*"},
 		{"Effect":"Deny","Action":"iam:CreateAccessKey","Resource":"*","Condition":{"Bool":{"aws:MultiFactorAuthPresent":"false"}}}]}`))
+	strong(t, db, user(t, db, "victim"))
 	g := run(t, db).Evidence(u, "create_access_key")
 	if len(g) != 1 || !slices.Contains(g[0].UndecidedConditions, "Deny Bool:aws:MultiFactorAuthPresent") {
 		t.Fatalf("grants = %+v, want the finding with the Deny's key listed", g)
@@ -84,6 +85,7 @@ func TestGroupPoliciesApplyToMembers(t *testing.T) {
 		`[{"PolicyName":"logins","PolicyDocument":{"Statement":[{"Effect":"Allow","Action":"iam:UpdateLoginProfile","Resource":"*"}]}}]`, g)
 	u := user(t, db, "u")
 	member(t, db, u, g)
+	strong(t, db, user(t, db, "victim"))
 	s := run(t, db)
 	if s.Evidence(u, "create_access_key") == nil || s.Evidence(u, "update_login_profile") == nil {
 		t.Errorf("group grants not applied: %v", s.Fields(u))
@@ -101,6 +103,7 @@ func TestBoundaryLimitsIdentityGrants(t *testing.T) {
 	allowed := user(t, db, "allowed", keys)
 	setBoundary(t, db, "iam_user", blocked, s3)
 	setBoundary(t, db, "iam_user", allowed, iam)
+	strong(t, db, user(t, db, "victim"))
 	s := run(t, db)
 	if s.Evidence(blocked, "create_access_key") != nil {
 		t.Error("boundary without iam:CreateAccessKey must block")
@@ -119,8 +122,8 @@ func TestBoundaryAndTrustOnlyAssumption(t *testing.T) {
 	start := serviceRole(t, db, "start", trustAWS(acct+"user/emulator"))
 	setBoundary(t, db, "iam_user", u, s3)
 	setBoundary(t, db, "iam_role", start, s3)
-	serviceRole(t, db, "foruser", trustAWS(u))
-	serviceRole(t, db, "forrole", trustAWS(start))
+	strong(t, db, serviceRole(t, db, "foruser", trustAWS(u)))
+	strong(t, db, serviceRole(t, db, "forrole", trustAWS(start)))
 	s := run(t, db)
 	if s.Evidence(u, "assume_role") == nil {
 		t.Error("a user named by ARN is not blocked by a boundary that omits sts:AssumeRole")

@@ -38,35 +38,65 @@ func hasBroaderVersion(p principal, versions []policyVersion) bool {
 // other doesn't. What can't be decided counts as broader, so a gap never reads
 // as safe.
 func broader(p principal, other, def document) bool {
-	return !coversAll(p, def, other, effectAllow) || !coversAll(p, other, def, effectDeny)
+	return len(notCovered(p, def, p, other, effectAllow)) > 0 || len(notCovered(p, other, p, def, effectDeny)) > 0
 }
 
-// coversAll reports whether a's statements with this effect cover b's. Each
-// action of b with each resource of it needs one statement of a that covers
-// both, with no Condition or the same one; another pair may have another.
-func coversAll(p principal, a, b document, e effect) bool {
+// notCovered lists what q's document b has with this effect and p's a doesn't.
+// Each action of b with each resource of it needs one statement of a that
+// covers both, with no Condition or the same one; another pair may have
+// another. Variables are read as whose document it is, and the same Condition
+// is another one for another caller, unless it says nothing about the caller.
+func notCovered(p principal, a document, q principal, b document, e effect) []string {
+	var out []string
 	for _, sb := range b.Statement {
 		if sb.Effect != e {
 			continue
 		}
 		for _, action := range actionsOfStatement(sb).split() {
-			for _, resource := range resourcesOfStatement(sb, p).split() {
+			for _, resource := range resourcesOfStatement(sb, q).split() {
 				if !slices.ContainsFunc(a.Statement, func(sa statement) bool {
 					return sa.Effect == e && actionsOfStatement(sa).covers(action) && resourcesOfStatement(sa, p).covers(resource) &&
-						(len(sa.Condition) == 0 || slices.Equal(conditionKeys(sa), conditionKeys(sb)))
+						(len(sa.Condition) == 0 || slices.Equal(conditionKeys(sa), conditionKeys(sb)) && (p.arn == q.arn || sameForAll(sa)))
 				}) {
-					return false
+					out = append(out, describe(action, resource, sb))
 				}
 			}
 		}
 	}
-	return true
+	return out
+}
+
+// describe names an action on a resource, as the policy spells them. A resource
+// of * is left out: "s3:*", "s3:GetObject on arn:aws:s3:::b/*".
+func describe(action, resource patterns, s statement) string {
+	name := func(a patterns) string {
+		var texts []string
+		for _, p := range a.list {
+			texts = append(texts, p.text)
+		}
+		switch {
+		case !a.not:
+			return strings.Join(texts, ", ")
+		case texts == nil:
+			return "*"
+		}
+		return "everything except " + strings.Join(texts, ", ")
+	}
+	out := name(action)
+	if on := name(resource); on != "*" {
+		out += " on " + on
+	}
+	if len(s.Condition) > 0 {
+		out += " (with a Condition)"
+	}
+	return out
 }
 
 // pattern is one action or resource pattern, ready for glob.
 type pattern struct {
 	text, read string
-	unknown    bool // it has a variable whose value the snapshot can't tell, a * in read
+	unknown    bool   // it has a variable whose value the snapshot can't tell, a * in read
+	caller     string // whose variables it has
 }
 
 // asText makes a pattern the text that another one is compared with: only a *
@@ -76,7 +106,7 @@ var asText = strings.NewReplacer("*", anyRun, "?", "\x04")
 // covers reports whether a matches everything that b does.
 func (a pattern) covers(b pattern) bool {
 	if a.unknown {
-		return b.unknown && a.text == b.text // the same variables, for the same caller
+		return b.unknown && a.text == b.text && a.caller == b.caller // the same variables, for the same caller
 	}
 	return glob(a.read, asText.Replace(b.read))
 }
@@ -134,8 +164,7 @@ func (a patterns) covers(b patterns) bool {
 func actionsOfStatement(s statement) patterns {
 	out := patterns{not: len(s.NotAction) > 0}
 	for _, a := range slices.Concat(s.Action, s.NotAction) { // a statement has one of them
-		a = strings.ToLower(a)
-		out.list = append(out.list, pattern{text: a, read: a})
+		out.list = append(out.list, pattern{text: a, read: strings.ToLower(a)})
 	}
 	return out
 }
@@ -146,7 +175,7 @@ func resourcesOfStatement(s statement, p principal) patterns {
 	for _, r := range slices.Concat(s.Resource, s.NotResource) {
 		read, unknown, ok := readVariables(s, p, r)
 		if ok && !impossibleName(read) {
-			out.list = append(out.list, pattern{r, read, len(unknown) > 0})
+			out.list = append(out.list, pattern{text: r, read: read, unknown: len(unknown) > 0, caller: p.arn})
 		}
 	}
 	return out

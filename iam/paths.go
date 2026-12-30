@@ -21,9 +21,12 @@ type Path struct {
 	ResourcePrefix string `json:"resource_prefix,omitempty"`
 	ResourceKind   string `json:"resource_kind,omitempty"`
 	SameTarget     bool   `json:"same_target,omitempty"` // every action must reach the same resource
-	Field          string `json:"field"`
-	Control        string `json:"control"`
-	Also           *Also  `json:"also,omitempty"`
+	// The path only uses what its target has: one that gives the principal no
+	// more access than its own doesn't count.
+	Compare bool   `json:"compare,omitempty"`
+	Field   string `json:"field"`
+	Control string `json:"control"`
+	Also    *Also  `json:"also,omitempty"`
 }
 
 // Also is a second control on the same path. Fields are extra properties it

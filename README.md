@@ -95,6 +95,25 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
   more access: it allows an action on a resource that no Allow of the default
   covers, or lacks a Deny that the default has. What can't be decided counts as
   more.
+- A path that uses what its target has (`compare` in `paths.json`: access keys,
+  login profiles, group membership, trust policies, `sts:AssumeRole` and
+  `iam:PassRole`) counts only targets that could give the principal more access than
+  it has. `granted_by` lists no others. A target gives more if one of these is true:
+  - Its policies allow something that the principal's don't, or the principal has a
+    `Deny` or a permissions boundary that the target doesn't. Variables in the
+    target's policies are read as the target.
+  - It can assume a role that gives more, directly or through other roles.
+  - The principal can raise it: attach or put a policy on it or on one of its groups,
+    or create or switch a version of a policy attached to it.
+- What can't be decided counts as more. So does a `Condition` that both have, unless it
+  is only about `aws:RequestedRegion` or `aws:SecureTransport`: any other, such as MFA,
+  may be true for one caller and false for the other. A target's own `Deny` or boundary
+  isn't taken off what its policies allow, so a target that is blocked can count too.
+- Who joins a group keeps its own policies, `Deny` and boundary, so only what the
+  group adds counts.
+- If no user, role or group gives more, such a path is closed, also with `Resource: "*"`:
+  the snapshot has all of them. Paths that add a policy, and those on resources of other
+  services, still have the `latent` form.
 - Transform refuses a policy that doesn't follow AWS's grammar, such as one with
   a misspelled or repeated key: it is an input error that names the policy.
 - `internal/policydoc` parses AWS policy JSON, for iam, s3 and lambda. KMS and

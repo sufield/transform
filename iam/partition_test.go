@@ -48,8 +48,8 @@ func samePathsElsewhere(t *testing.T, db *sql.DB, s *Snapshot) {
 func TestServicePrincipalInChina(t *testing.T) {
 	for _, service := range []string{`"lambda.amazonaws.com"`, `"lambda.amazonaws.com.cn"`, `["lambda.amazonaws.com.cn","lambda.amazonaws.com"]`} {
 		db := newDB(t)
-		r := serviceRole(t, db, "r", trusts(service))
-		serviceRole(t, db, "other", trusts(`"ec2.amazonaws.com.cn"`))
+		r := strong(t, db, serviceRole(t, db, "r", trusts(service)))
+		strong(t, db, serviceRole(t, db, "other", trusts(`"ec2.amazonaws.com.cn"`)))
 		u := user(t, db, "u", managed(t, db, "p", lambdaPassRole))
 		s := run(t, db)
 		if got := s.Evidence(u, "passrole_createfunction"); len(got) != 3 || !slices.Equal(got[0].Targets, []string{r}) {

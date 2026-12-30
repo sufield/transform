@@ -14,7 +14,7 @@ func trustAWS(principal string) string {
 func TestTrustNamingPrincipalIsEnough(t *testing.T) {
 	db := newDB(t)
 	start := serviceRole(t, db, "start", trustAWS(acct+"user/someone"))
-	next := serviceRole(t, db, "next", trustAWS(start))
+	next := strong(t, db, serviceRole(t, db, "next", trustAWS(start)))
 	s := run(t, db)
 	if got := targets(t, s, start, "assume_role"); !slices.Equal(got, []string{next}) {
 		t.Errorf("start targets = %v, want %s", got, next)
@@ -33,7 +33,7 @@ func TestTrustNamingPrincipalIsEnough(t *testing.T) {
 func TestTrustNamingRootNeedsIdentityGrant(t *testing.T) {
 	for _, p := range []string{acct + "root", "000000000000"} {
 		db := newDB(t)
-		r := serviceRole(t, db, "r", trustAWS(p))
+		r := strong(t, db, serviceRole(t, db, "r", trustAWS(p)))
 		bare := user(t, db, "bare")
 		granted := user(t, db, "granted", managed(t, db, "assume", allow("sts:AssumeRole", r)))
 		s := run(t, db)
@@ -53,11 +53,11 @@ func TestTrustNamingRootNeedsIdentityGrant(t *testing.T) {
 func TestExplicitDenyBlocksAssumeRole(t *testing.T) {
 	db := newDB(t)
 	u := acct + "user/u"
-	trustDeny := serviceRole(t, db, "trustdeny", `{"Statement":[
+	trustDeny := strong(t, db, serviceRole(t, db, "trustdeny", `{"Statement":[
 		{"Effect":"Allow","Action":"sts:AssumeRole","Principal":{"AWS":"`+u+`"}},
-		{"Effect":"Deny","Action":"sts:AssumeRole","Principal":{"AWS":"*"}}]}`)
-	idDeny := serviceRole(t, db, "iddeny", trustAWS(u))
-	open := serviceRole(t, db, "open", trustAWS(u))
+		{"Effect":"Deny","Action":"sts:AssumeRole","Principal":{"AWS":"*"}}]}`))
+	idDeny := strong(t, db, serviceRole(t, db, "iddeny", trustAWS(u)))
+	open := strong(t, db, serviceRole(t, db, "open", trustAWS(u)))
 	user(t, db, "u", managed(t, db, "deny", `{"Statement":[{"Effect":"Deny","Action":"sts:*","Resource":"`+idDeny+`"}]}`))
 	got := targets(t, run(t, db), u, "assume_role")
 	if !slices.Equal(got, []string{open}) {

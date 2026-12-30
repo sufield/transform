@@ -86,7 +86,7 @@ func TestVariables(t *testing.T) {
 						for _, n := range names {
 							switch {
 							case family.kind == "role":
-								serviceRole(t, db, n, trustAWS(acct+"root"))
+								strong(t, db, serviceRole(t, db, n, trustAWS(acct+"root")))
 							case family.kind == "policy":
 								attached = append(attached, withVersions(t, db, n, allow("s3:GetObject", "*")))
 							case n != "alice" || c.caller == "role":
@@ -141,7 +141,7 @@ func undecidedOf(grants []Grant) []string {
 // A pattern that covers the target for certain leaves nothing undecided.
 func TestVariableBesideACertainPattern(t *testing.T) {
 	db := newDB(t)
-	user(t, db, "x-1")
+	strong(t, db, user(t, db, "x-1"))
 	u := user(t, db, "u", managed(t, db, "p", doc("2012-10-17", "Allow", "iam:CreateAccessKey", "Resource", acct+"user/x-"+team, acct+"user/x-1")))
 	g := run(t, db).Evidence(u, "create_access_key")
 	if len(g) != 1 || g[0].UndecidedConditions != nil {
@@ -152,8 +152,8 @@ func TestVariableBesideACertainPattern(t *testing.T) {
 // A target that a Deny blocks leaves its variable out of the list.
 func TestVariableOfABlockedTarget(t *testing.T) {
 	db := newDB(t)
-	user(t, db, "x-1")
-	user(t, db, "y")
+	strong(t, db, user(t, db, "x-1"))
+	strong(t, db, user(t, db, "y"))
 	u := user(t, db, "u",
 		managed(t, db, "p", doc("2012-10-17", "Allow", "iam:CreateAccessKey", "Resource", acct+"user/x-"+team, acct+"user/y")),
 		managed(t, db, "d", doc("", "Deny", "iam:CreateAccessKey", "Resource", acct+"user/x-1")))
@@ -163,13 +163,13 @@ func TestVariableOfABlockedTarget(t *testing.T) {
 	}
 }
 
-// No user but the caller exists: what a variable stands for is unknown, so
-// the capability stays listed, and an Allow for a name that can't be is not.
+// No role exists: what a variable stands for is unknown, so the capability to
+// attach a policy to any role stays listed, and an Allow for a name that can't be is not.
 func TestVariableWithoutTargets(t *testing.T) {
 	for pattern, want := range map[string][]string{team: {"Resource:" + team}, "x-" + team: nil} {
 		db := newDB(t)
-		u := user(t, db, "u", managed(t, db, "p", doc("2012-10-17", "Allow", "iam:CreateAccessKey", "Resource", acct+"user/"+pattern)))
-		g := run(t, db).Evidence(u, "create_access_key")
+		u := user(t, db, "u", managed(t, db, "p", doc("2012-10-17", "Allow", "iam:AttachRolePolicy", "Resource", acct+"role/"+pattern)))
+		g := run(t, db).Evidence(u, "attach_role_policy")
 		if got := undecidedOf(g); !slices.Equal(got, want) || (len(g) == 0) != (want == nil) {
 			t.Errorf("%s: grants = %+v, want undecided %q", pattern, g, want)
 		}
@@ -180,7 +180,7 @@ func TestVariableWithoutTargets(t *testing.T) {
 // may apply is listed all the same.
 func TestUndecidedDenyOnNamedTrust(t *testing.T) {
 	db := newDB(t)
-	r := serviceRole(t, db, "x-1", trustAWS(acct+"user/u"))
+	r := strong(t, db, serviceRole(t, db, "x-1", trustAWS(acct+"user/u")))
 	u := user(t, db, "u", managed(t, db, "p", doc("2012-10-17", "Deny", "sts:AssumeRole", "Resource", acct+"role/x-"+team)))
 	g := run(t, db).Evidence(u, "assume_role")
 	if len(g) != 1 || g[0].Targets[0] != r || !slices.Equal(g[0].UndecidedConditions, []string{"Deny Resource:" + team}) {
@@ -223,7 +223,7 @@ func TestVariablesOnOtherServices(t *testing.T) {
 			return managed(t, db, "p", doc(c.version, "Allow", "lambda:*", c.element, c.pattern))
 		})
 		check("passrole_createfunction", c.open, func(db *sql.DB) string {
-			serviceRole(t, db, "r", trusts(`"lambda.amazonaws.com"`))
+			strong(t, db, serviceRole(t, db, "r", trusts(`"lambda.amazonaws.com"`)))
 			var pass, rest map[string]any
 			json.Unmarshal([]byte(allow("iam:PassRole", "*")), &pass)
 			json.Unmarshal([]byte(doc(c.version, "Allow", "lambda:*", c.element, c.pattern)), &rest)

@@ -5,6 +5,7 @@
       "iam:CreateAccessKey"
     ],
     "target": "other_user",
+    "compare": true,
     "field": "create_access_key",
     "control": "CTL.IAM.ESCALATE.CREATEACCESSKEY.001"
   },
@@ -32,6 +33,7 @@
       "iam:CreateLoginProfile"
     ],
     "target": "other_user",
+    "compare": true,
     "field": "create_login_profile",
     "control": "CTL.IAM.ESCALATE.CREATELOGINPROFILE.001"
   },
@@ -41,6 +43,7 @@
       "iam:UpdateLoginProfile"
     ],
     "target": "other_user",
+    "compare": true,
     "field": "update_login_profile",
     "control": "CTL.IAM.ESCALATE.UPDATELOGINPROFILE.001"
   },
@@ -138,6 +141,7 @@
       "iam:AddUserToGroup"
     ],
     "target": "group",
+    "compare": true,
     "field": "add_user_to_group",
     "control": "CTL.IAM.ESCALATE.ADDUSERTOGROUP.001"
   },
@@ -147,6 +151,7 @@
       "iam:UpdateAssumeRolePolicy"
     ],
     "target": "role",
+    "compare": true,
     "field": "update_trust_policy",
     "control": "CTL.IAM.ESCALATE.UPDATETRUST.001"
   },
@@ -158,6 +163,7 @@
     ],
     "target": "service_role",
     "service": "ec2.amazonaws.com",
+    "compare": true,
     "field": "passrole_runinstances",
     "control": "CTL.IAM.ESCALATE.PASSROLE.RUNINSTANCES.001"
   },
@@ -170,6 +176,7 @@
     ],
     "target": "service_role",
     "service": "lambda.amazonaws.com",
+    "compare": true,
     "field": "passrole_createfunction",
     "control": "CTL.IAM.ESCALATE.PASSROLE.CREATEFUNCTION.001"
   },
@@ -182,6 +189,7 @@
     ],
     "target": "service_role",
     "service": "lambda.amazonaws.com",
+    "compare": true,
     "field": "passrole_createfunction",
     "control": "CTL.IAM.ESCALATE.PASSROLE.CREATEFUNCTION.001"
   },
@@ -193,6 +201,7 @@
     ],
     "target": "service_role",
     "service": "glue.amazonaws.com",
+    "compare": true,
     "field": "passrole_createdevendpoint",
     "control": "CTL.IAM.ESCALATE.PASSROLE.CREATEDEVENDPOINT.001"
   },
@@ -204,6 +213,7 @@
     ],
     "target": "service_role",
     "service": "cloudformation.amazonaws.com",
+    "compare": true,
     "field": "passrole_createstack",
     "control": "CTL.IAM.ESCALATE.PASSROLE.CREATESTACK.001"
   },
@@ -217,6 +227,7 @@
     ],
     "target": "service_role",
     "service": "datapipeline.amazonaws.com",
+    "compare": true,
     "field": "passrole_createpipeline",
     "control": "CTL.IAM.ESCALATE.PASSROLE.CREATEPIPELINE.001"
   },
@@ -229,6 +240,7 @@
     ],
     "target": "service_role",
     "service": "codebuild.amazonaws.com",
+    "compare": true,
     "field": "startbuild_source_write",
     "control": "CTL.IAM.ESCALATE.STARTBUILD.001"
   },
@@ -240,6 +252,7 @@
     ],
     "target": "service_role",
     "service": "sagemaker.amazonaws.com",
+    "compare": true,
     "field": "passrole_createnotebook",
     "control": "CTL.IAM.ESCALATE.PASSROLE.CREATENOTEBOOK.001"
   },
@@ -251,6 +264,7 @@
     ],
     "target": "service_role",
     "service": "sagemaker.amazonaws.com",
+    "compare": true,
     "field": "passrole_createprocessingjob",
     "control": "CTL.IAM.ESCALATE.PASSROLE.CREATEPROCESSINGJOB.001"
   },
@@ -262,6 +276,7 @@
     ],
     "target": "service_role",
     "service": "sagemaker.amazonaws.com",
+    "compare": true,
     "field": "passrole_createtrainingjob",
     "control": "CTL.IAM.ESCALATE.PASSROLE.CREATETRAININGJOB.001"
   },
@@ -349,6 +364,7 @@
       "sts:AssumeRole"
     ],
     "target": "trusting_role",
+    "compare": true,
     "field": "assume_role",
     "control": "CTL.IAM.ESCALATE.ASSUMEROLE.001"
   },

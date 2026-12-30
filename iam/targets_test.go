@@ -101,7 +101,7 @@ func TestOwnGroupNeedsMembership(t *testing.T) {
 func TestAnyGroupForAddUserToGroup(t *testing.T) {
 	db := newDB(t)
 	pol := managed(t, db, "p13", allow("iam:AddUserToGroup", "*"))
-	g := group(t, db, "admins")
+	g := strong(t, db, group(t, db, "admins"))
 	u := user(t, db, "u", pol)
 	if got := targets(t, run(t, db), u, "add_user_to_group"); !slices.Equal(got, []string{g}) {
 		t.Errorf("targets = %v, want %s", got, g)
@@ -140,6 +140,7 @@ func TestNotActionWithWildcards(t *testing.T) {
 	// fn4 shape: everything except iam:Create* and a few others
 	pol := managed(t, db, "fn4", `{"Statement":[{"Effect":"Allow","NotAction":["iam:Create*","s3:*"],"Resource":"*"}]}`)
 	u := user(t, db, "u", pol)
+	strong(t, db, user(t, db, "victim"))
 	s := run(t, db)
 	if s.Evidence(u, "update_login_profile") == nil {
 		t.Error("NotAction iam:Create* should still allow iam:UpdateLoginProfile")
@@ -153,8 +154,8 @@ func TestNotResource(t *testing.T) {
 	db := newDB(t)
 	pol := managed(t, db, "p", `{"Statement":[{"Effect":"Allow","Action":"iam:CreateAccessKey","NotResource":"`+acct+`user/admin"}]}`)
 	u := user(t, db, "u", pol)
-	user(t, db, "admin")
-	bob := user(t, db, "bob")
+	strong(t, db, user(t, db, "admin"))
+	bob := strong(t, db, user(t, db, "bob"))
 	if got := targets(t, run(t, db), u, "create_access_key"); !slices.Equal(got, []string{bob}) {
 		t.Errorf("targets = %v, want all users but admin and the caller", got)
 	}
@@ -201,21 +202,12 @@ func TestNoConditionCompanionFields(t *testing.T) {
 
 var _ = context.Background
 
-// A grant covering every group stays open when no group exists yet: it is a
-// latent capability, not safety. A grant scoped to one named group does not.
-func TestLatentWhenNoGroupExists(t *testing.T) {
+// Every group is in the snapshot: if there is none, none gives more.
+func TestClosedWhenNoGroupExists(t *testing.T) {
 	db := newDB(t)
-	any := managed(t, db, "any", allow("iam:AddUserToGroup", "*"))
-	named := managed(t, db, "named", allow("iam:AddUserToGroup", acct+"group/admins"))
-	u := user(t, db, "u", any)
-	v := user(t, db, "v", named)
-	s := run(t, db)
-	g := s.Evidence(u, "add_user_to_group")
-	if len(g) != 1 || g[0].Latent == "" || len(g[0].Targets) != 0 {
-		t.Fatalf("grants = %+v, want one latent grant without targets", g)
-	}
-	if s.Evidence(v, "add_user_to_group") != nil {
-		t.Error("a grant naming one absent group is not a capability over any group")
+	u := user(t, db, "u", managed(t, db, "any", allow("iam:AddUserToGroup", "*")))
+	if g := run(t, db).Evidence(u, "add_user_to_group"); g != nil {
+		t.Errorf("grants = %+v, want none", g)
 	}
 }
 
@@ -229,7 +221,7 @@ func TestOwnCredentialsAreNotEscalation(t *testing.T) {
 	} {
 		db := newDB(t)
 		u := user(t, db, "alice", managed(t, db, "self", doc("2012-10-17", "Allow", action, "Resource", acct+"user/${aws:username}")))
-		user(t, db, "admin")
+		strong(t, db, user(t, db, "admin"))
 		if g := run(t, db).Evidence(u, field); g != nil {
 			t.Errorf("%s on own user: grants = %+v, want none", action, g)
 		}
