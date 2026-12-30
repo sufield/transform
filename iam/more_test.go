@@ -2,10 +2,13 @@ package iam
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sufield/transform"
 )
 
 const readObjects = `{"Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`
@@ -308,5 +311,108 @@ func TestPathsThatAddPermissionsCompareNothing(t *testing.T) {
 		if g := latent.Evidence(u, field); len(g) == 0 || g[0].Latent == "" {
 			t.Errorf("%s without a target: %+v, want it latent", field, g)
 		}
+	}
+}
+
+// deltaOf is permission_delta as the observation has it.
+func deltaOf(t *testing.T, s *Snapshot, asset, field string) []string {
+	t.Helper()
+	var out []string
+	list, _ := escalation(t, s, asset)[field]["permission_delta"].([]any)
+	for _, d := range list {
+		out = append(out, d.(string))
+	}
+	return out
+}
+
+func TestPermissionDelta(t *testing.T) {
+	const bob, r = acct + "user/bob", acct + "role/"
+	want := map[string][]string{
+		"a: another resource":                                   {"s3:GetObject on arn:aws:s3:::b/*"},
+		"a: through a group":                                    {"s3:GetObject"},
+		"a: only the principal has a Deny":                      {"no Deny of s3:DeleteObject"},
+		"a: only the principal has a boundary":                  {"no permissions boundary"},
+		"a: a wider boundary":                                   {"its permissions boundary allows *"},
+		"undecided: both have it, and it depends on the caller": {"s3:GetObject (with a Condition)"},
+		"variable: the target's own name":                       {"iam:ChangePassword on " + acct + "user/${aws:username}"},
+		"b: only the trust policy names it":                     {"it can assume " + r + "strong"},
+		"b: through a second role":                              {"it can assume " + r + "strong"},
+		"b: a cycle with a strong role":                         {"it can assume " + r + "strong"},
+		"c: attach a policy":                                    {"the principal can iam:AttachUserPolicy on " + bob},
+		"c: put on its group":                                   {"the principal can iam:PutGroupPolicy on " + acct + "group/team"},
+		"c: switch to a broader version":                        {"the principal can iam:SetDefaultPolicyVersion on " + acct + "policy/bob0"},
+	}
+	for _, c := range moreCases() {
+		s, u := c.run(t)
+		got := deltaOf(t, s, u, "create_access_key")
+		if (len(got) > 0) != c.open {
+			t.Errorf("%s: permission_delta %q, open %v", c.name, got, c.open)
+		}
+		if w, ok := want[c.name]; ok && !slices.Equal(got, w) {
+			t.Errorf("%s: permission_delta %q, want %q", c.name, got, w)
+		}
+		delete(want, c.name)
+	}
+	if len(want) > 0 {
+		t.Errorf("no such case: %v", want)
+	}
+}
+
+// Every path that compares has permission_delta when it is open, and no other
+// path does. It says only what the listed targets give, each thing once.
+func TestPermissionDeltaOnComparedPathsOnly(t *testing.T) {
+	db := newDB(t)
+	read := managed(t, db, "read", readObjects)
+	var actions []string
+	compared := map[string]bool{}
+	for _, p := range comparedPaths(t) {
+		compared[p.Field] = true
+		actions = append(actions, p.Actions...)
+	}
+	u := user(t, db, "u", managed(t, db, "p", statement1(append(actions, "iam:PutUserPolicy", "iam:UpdateLoginProfile")...)),
+		managed(t, db, "raise", allow("iam:AttachRolePolicy", acct+"role/none")), managed(t, db, "deny", `{"Statement":[{"Effect":"Deny","Action":"iam:PutUserPolicy","Resource":"`+acct+`user/v*"}]}`),
+	)
+	user(t, db, "v1", read, managed(t, db, "same", `{"Statement":[{"Effect":"Deny","Action":"iam:PutUserPolicy","Resource":"`+acct+`user/v*"},{"Effect":"Allow","Action":"NotListed:*","Resource":"arn:x"}]}`))
+	group(t, db, "readers", read)
+	for i, p := range comparedPaths(t) {
+		if p.Service != "" {
+			target(t, db, p, fmt.Sprint("r", i), read)
+		}
+	}
+	s := run(t, db)
+	for field, f := range escalation(t, s, u) {
+		_, has := f["permission_delta"]
+		if has != (compared[field] && f["present"] == true) || compared[field] && f["present"] != true {
+			t.Errorf("%s: %v", field, f)
+		}
+	}
+	if got, want := deltaOf(t, s, u, "create_access_key"), []string{"NotListed:* on arn:x", "s3:GetObject"}; !slices.Equal(got, want) {
+		t.Errorf("create_access_key: %q, want %q", got, want)
+	}
+	if got, want := deltaOf(t, s, u, "assume_role"), []string{"no Deny of iam:PutUserPolicy on " + acct + "user/v*", "s3:GetObject"}; !slices.Equal(got, want) {
+		t.Errorf("assume_role: %q, want %q", got, want)
+	}
+}
+
+// The schema has the key, and only for a path that is open.
+func TestSchemaDeclaresPermissionDelta(t *testing.T) {
+	var s struct {
+		Defs struct {
+			EscalationField struct {
+				Properties map[string]struct {
+					MinItems int
+				}
+				Else struct {
+					Properties map[string]any
+				}
+			}
+		} `json:"$defs"`
+	}
+	if err := json.Unmarshal(transform.PipelineSchema, &s); err != nil {
+		t.Fatal(err)
+	}
+	f := s.Defs.EscalationField
+	if f.Properties["permission_delta"].MinItems != 1 || f.Else.Properties["permission_delta"] != false {
+		t.Errorf("EscalationField: %+v", f)
 	}
 }

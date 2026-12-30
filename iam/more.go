@@ -28,9 +28,13 @@ func gives(p principal, a *account) func(target string) []string {
 		}
 		return why
 	}
+	answers := map[string][]string{}
 	return func(target string) []string {
 		if target == p.arn || slices.Contains(p.groups, target) {
 			return nil // what p has already
+		}
+		if why, ok := answers[target]; ok {
+			return why
 		}
 		why := slices.Clone(direct(target))
 		// A group assumes no role: that its members may is in what it allows.
@@ -47,7 +51,8 @@ func gives(p principal, a *account) func(target string) []string {
 			next = append(next, a.canAssume(role)...)
 		}
 		slices.Sort(why)
-		return slices.Compact(why)
+		answers[target] = slices.Compact(why)
+		return answers[target]
 	}
 }
 

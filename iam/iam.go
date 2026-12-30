@@ -226,6 +226,14 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 			}
 			if len(grants) > 0 {
 				f["granted_by"] = grants
+				if path.Compare {
+					var delta []string
+					for _, t := range targetSet(grants) {
+						delta = append(delta, more(t)...)
+					}
+					slices.Sort(delta)
+					f["permission_delta"] = slices.Compact(delta)
+				}
 				for _, name := range extra {
 					f[name] = extraField(name, target, grants)
 				}

@@ -105,6 +105,12 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
   - It can assume a role that gives more, directly or through other roles.
   - The principal can raise it: attach or put a policy on it or on one of its groups,
     or create or switch a version of a policy attached to it.
+- `permission_delta`, beside `granted_by`, lists what these targets give together:
+  - what their policies allow and the principal's don't, as `s3:*` or
+    `s3:GetObject on arn:aws:s3:::b/*`, or `no Deny of ...`, `no permissions boundary`
+    and `its permissions boundary allows ...`;
+  - `it can assume <role>`: that role gives more;
+  - `the principal can iam:AttachUserPolicy on <user>`: how it can raise the target.
 - What can't be decided counts as more. So does a `Condition` that both have, unless it
   is only about `aws:RequestedRegion` or `aws:SecureTransport`: any other, such as MFA,
   may be true for one caller and false for the other. A target's own `Deny` or boundary
