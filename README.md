@@ -76,7 +76,11 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
   snapshot lacks is always one.
 - `Options.ToolVersion` is written as `generated_by.tool_version`.
   `transform.GeneratedBy` has only the keys Stave's obs.v0.1 schema allows.
-- `iam/paths.json` (embedded): one row per path, from pathfinding.cloud.
+- `iam/paths.json` (embedded): one row per path, from pathfinding.cloud. It names 37
+  controls, and 35 of them exist in Stave's catalog. The two that don't are
+  `CTL.IAM.ESCALATE.ATTACHUSERPOLICY.ACCESSKEY.001` and
+  `CTL.IAM.ESCALATE.PUTUSERPOLICY.ACCESSKEY.001`, for iam-015 and iam-018: the caller
+  has to supply them, as the privesc app does.
 - Decision rules are in the privesc app's README (stave-labs,
   `workshop/emulator/apps/privesc/README.md`).
 - `iam.Captured(ctx, db)` exports the tables as the `CapturedIAM` document;
@@ -111,6 +115,9 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
     and `its permissions boundary allows ...`;
   - `it can assume <role>`: that role gives more;
   - `the principal can iam:AttachUserPolicy on <user>`: how it can raise the target.
+- **transform compares IAM policies only.** A resource policy, such as one on a bucket
+  or a key, can give the target more, and transform doesn't see it: a target that gets
+  its access only that way counts as harmless.
 - What can't be decided counts as more. So does a `Condition` that both have, unless it
   is only about `aws:RequestedRegion` or `aws:SecureTransport`: any other, such as MFA,
   may be true for one caller and false for the other. A target's own `Deny` or boundary
