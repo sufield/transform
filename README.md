@@ -103,16 +103,22 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
   login profiles, group membership, trust policies, `sts:AssumeRole` and
   `iam:PassRole`) counts only targets that could give the principal more access than
   it has. `granted_by` lists no others. A target gives more if one of these is true:
-  - Its policies allow something that the principal's don't, or the principal has a
-    `Deny` or a permissions boundary that the target doesn't. Variables in the
-    target's policies are read as the target.
+  - It is allowed something that the principal isn't: the principal's policies don't
+    allow it, a `Deny` of the principal that the target doesn't have blocks at least a
+    part of it, or the principal's permissions boundary doesn't allow all of it.
+    Variables in the target's policies are read as the target.
   - It can assume a role that gives more, directly or through other roles.
   - The principal can raise it: attach or put a policy on it or on one of its groups,
     or create or switch a version of a policy attached to it.
+- A target that is allowed nothing gives nothing by itself: that it lacks a `Deny` or a
+  boundary of the principal is not more access. So a `Deny` that keeps the principal from
+  a strong role closes the path, also if a harmless role is left.
 - `permission_delta`, beside `granted_by`, lists what these targets give together:
-  - what their policies allow and the principal's don't, as `s3:*` or
-    `s3:GetObject on arn:aws:s3:::b/*`, or `no Deny of ...`, `no permissions boundary`
-    and `its permissions boundary allows ...`;
+  - what they are allowed and why it is more, as
+    `s3:GetObject on arn:aws:s3:::b/* (the principal's policies don't allow all of it)`,
+    `iam:CreateAccessKey (the principal is denied it)` or
+    `s3:* (the principal's permissions boundary doesn't allow all of it)`. If the `Deny`
+    has a `Condition`, it says `(the principal is denied it, with a Condition)`;
   - `it can assume <role>`: that role gives more;
   - `the principal can iam:AttachUserPolicy on <user>`: how it can raise the target.
 - **transform compares IAM policies only.** A resource policy, such as one on a bucket
@@ -120,10 +126,12 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
   its access only that way counts as harmless.
 - What can't be decided counts as more. So does a `Condition` that both have, unless it
   is only about `aws:RequestedRegion` or `aws:SecureTransport`: any other, such as MFA,
-  may be true for one caller and false for the other. A target's own `Deny` or boundary
-  isn't taken off what its policies allow, so a target that is blocked can count too.
+  may be true for one caller and false for the other.
+- What the target's own boundary doesn't allow, or its own `Deny` blocks, doesn't count.
+  A `Deny` that blocks only a part of an action pattern on a resource pattern, or that has
+  another `Condition`, isn't taken off, so a target that is blocked can still count.
 - Who joins a group keeps its own policies, `Deny` and boundary, so only what the
-  group adds counts.
+  group adds, and they don't block, counts.
 - If no user, role or group gives more, such a path is closed, also with `Resource: "*"`:
   the snapshot has all of them. Paths that add a policy, and those on resources of other
   services, still have the `latent` form.

@@ -38,32 +38,59 @@ func hasBroaderVersion(p principal, versions []policyVersion) bool {
 // other doesn't. What can't be decided counts as broader, so a gap never reads
 // as safe.
 func broader(p principal, other, def document) bool {
-	return len(notCovered(p, def, p, other, effectAllow)) > 0 || len(notCovered(p, other, p, def, effectDeny)) > 0
+	lacks := func(a, b document, e effect) bool { // b has something with this effect that a doesn't
+		return slices.ContainsFunc(accesses(b, p, e), func(x access) bool { return !covered(p, a, e, p, x) })
+	}
+	return lacks(def, other, effectAllow) || lacks(other, def, effectDeny)
 }
 
-// notCovered lists what q's document b has with this effect and p's a doesn't.
-// Each action of b with each resource of it needs one statement of a that
-// covers both, with no Condition or the same one; another pair may have
-// another. Variables are read as whose document it is, and the same Condition
-// is another one for another caller, unless it says nothing about the caller.
-func notCovered(p principal, a document, q principal, b document, e effect) []string {
-	var out []string
-	for _, sb := range b.Statement {
-		if sb.Effect != e {
+// access is one action pattern on one resource pattern, and the statement that
+// has them.
+type access struct {
+	action, resource patterns
+	from             statement
+}
+
+// accesses lists each action with each resource that p's document d has with
+// this effect. Variables are read as p.
+func accesses(d document, p principal, e effect) []access {
+	var out []access
+	for _, s := range d.Statement {
+		if s.Effect != e {
 			continue
 		}
-		for _, action := range actionsOfStatement(sb).split() {
-			for _, resource := range resourcesOfStatement(sb, q).split() {
-				if !slices.ContainsFunc(a.Statement, func(sa statement) bool {
-					return sa.Effect == e && actionsOfStatement(sa).covers(action) && resourcesOfStatement(sa, p).covers(resource) &&
-						(len(sa.Condition) == 0 || slices.Equal(conditionKeys(sa), conditionKeys(sb)) && (p.arn == q.arn || sameForAll(sa)))
-				}) {
-					out = append(out, describe(action, resource, sb))
-				}
+		resources := resourcesOfStatement(s, p).split()
+		for _, action := range actionsOfStatement(s).split() {
+			for _, resource := range resources {
+				out = append(out, access{action, resource, s})
 			}
 		}
 	}
 	return out
+}
+
+// within returns the parts of x that are in list too. Where two patterns
+// overlap and neither covers the other, the part is the one in list, which can
+// be more than what they share.
+func (x access) within(list []access) []access {
+	var out []access
+	for _, l := range list {
+		if x.action.overlaps(l.action) && x.resource.overlaps(l.resource) {
+			out = append(out, access{l.action.narrowest(x.action), l.resource.narrowest(x.resource), l.from})
+		}
+	}
+	return out
+}
+
+// covered reports whether one statement of p's document d with this effect
+// covers all of q's access x, with no Condition or the same one. The same
+// Condition is another one for another caller, unless it says nothing about the
+// caller.
+func covered(p principal, d document, e effect, q principal, x access) bool {
+	return slices.ContainsFunc(d.Statement, func(s statement) bool {
+		return s.Effect == e && actionsOfStatement(s).covers(x.action) && resourcesOfStatement(s, p).covers(x.resource) &&
+			(len(s.Condition) == 0 || slices.Equal(conditionKeys(s), conditionKeys(x.from)) && (p.arn == q.arn || sameForAll(s)))
+	})
 }
 
 // describe names an action on a resource, as the policy spells them. A resource
@@ -158,6 +185,30 @@ func (a patterns) covers(b patterns) bool {
 	}
 	return !slices.ContainsFunc(to, func(t pattern) bool {
 		return !slices.ContainsFunc(from, func(f pattern) bool { return f.covers(t) })
+	})
+}
+
+// narrowest returns b if a has all of it, else a.
+func (a patterns) narrowest(b patterns) patterns {
+	if a.covers(b) {
+		return b
+	}
+	return a
+}
+
+// overlaps reports whether something may be in both a and b.
+func (a patterns) overlaps(b patterns) bool {
+	switch {
+	case a.not && b.not:
+		return true
+	case b.not:
+		a, b = b, a
+	}
+	return slices.ContainsFunc(b.list, func(t pattern) bool {
+		if a.not { // all of t is left out, or not
+			return !slices.ContainsFunc(a.list, func(out pattern) bool { return out.covers(t) })
+		}
+		return slices.ContainsFunc(a.list, t.overlaps)
 	})
 }
 

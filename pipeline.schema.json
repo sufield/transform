@@ -509,7 +509,7 @@
           }
         },
         "permission_delta": {
-          "description": "What the targets in granted_by give that the principal doesn't have: what their policies allow, a Deny or boundary they lack, a role they can assume, or how the principal can raise them. Only on paths that use what the target has.",
+          "description": "What the targets in granted_by give that the principal doesn't have: what they are allowed and why it is more, a role they can assume, or how the principal can raise them. Only on paths that use what the target has.",
           "type": "array",
           "minItems": 1,
           "items": {

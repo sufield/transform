@@ -66,23 +66,52 @@ func (a *account) canAssume(arn string) []string {
 	return roles
 }
 
-// allowsMore lists what t's policies and boundary allow and p's don't. A Deny
-// or boundary of t takes nothing off what its policies allow.
+// allowsMore lists what t may do and p may not, and why. Only what t's policies
+// allow counts, inside its boundary and without what its own Deny blocks.
 func allowsMore(p, t principal, now time.Time) []string {
 	mine, limit := settled(p, now)
 	theirs, theirLimit := settled(t, now)
-	why := notCovered(p, mine, t, theirs, effectAllow)
-	for _, denied := range notCovered(t, theirs, p, mine, effectDeny) {
-		why = append(why, "no Deny of "+denied)
-	}
-	switch {
-	case p.boundary == nil:
-	case t.boundary == nil:
-		why = append(why, "no permissions boundary")
-	default:
-		for _, allowed := range notCovered(p, limit, t, theirLimit, effectAllow) {
-			why = append(why, "its permissions boundary allows "+allowed)
+	denies := accesses(mine, p, effectDeny)
+	reasons := map[string]string{} // the first one of each access: a Deny says more than a missing Allow
+	for _, whole := range accesses(theirs, t, effectAllow) {
+		add := func(part access, reason string) {
+			name := describe(whole.action.narrowest(part.action), whole.resource.narrowest(part.resource), whole.from)
+			if reasons[name] == "" {
+				reasons[name] = reason
+			}
 		}
+		parts := []access{whole}
+		if t.boundary != nil {
+			parts = whole.within(accesses(theirLimit, t, effectAllow))
+		}
+		for _, part := range parts {
+			has := func(q principal, d document, e effect) bool {
+				return covered(q, d, e, t, whole) || covered(q, d, e, t, part)
+			}
+			if has(t, theirs, effectDeny) {
+				continue
+			}
+			for _, d := range part.within(denies) {
+				if covered(t, theirs, effectDeny, p, d) {
+					continue
+				}
+				reason := "the principal is denied it"
+				if len(d.from.Condition) > 0 {
+					reason += ", with a Condition"
+				}
+				add(d, reason)
+			}
+			if p.boundary != nil && !has(p, limit, effectAllow) {
+				add(part, "the principal's permissions boundary doesn't allow all of it")
+			}
+			if !has(p, mine, effectAllow) {
+				add(part, "the principal's policies don't allow all of it")
+			}
+		}
+	}
+	var why []string
+	for name, reason := range reasons {
+		why = append(why, name+" ("+reason+")")
 	}
 	return why
 }
