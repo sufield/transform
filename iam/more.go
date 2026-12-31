@@ -225,9 +225,9 @@ func settled(p principal, now time.Time) (policies, boundary document) {
 // kinds is how the names of IAM's actions spell a kind of principal.
 var kinds = map[string]string{"user": "User", "role": "Role", "group": "Group"}
 
-// may reports whether p may do action on resource.
+// may reports whether p may do action, which changes resource, on it.
 func may(p principal, action, resource string, now time.Time) bool {
-	return evaluate(p, []string{action}, []string{resource}, nil, "", false, now) != nil
+	return !protected(resource) && evaluate(p, []string{action}, []string{resource}, nil, "", false, now) != nil
 }
 
 // canRaise lists the ways p can add any permission to t itself: a policy for it

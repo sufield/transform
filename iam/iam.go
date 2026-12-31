@@ -104,7 +104,10 @@ var resolvers = map[string]func(a *account, p principal, path Path) []string{
 	"other_user": func(a *account, p principal, _ Path) []string {
 		return slices.DeleteFunc(slices.Clone(a.users), func(u string) bool { return u == p.arn })
 	},
-	"role":  func(a *account, _ principal, _ Path) []string { return a.roles },
+	// Roles that the account may change.
+	"role": func(a *account, _ principal, _ Path) []string {
+		return slices.DeleteFunc(slices.Clone(a.roles), protected)
+	},
 	"group": func(a *account, _ principal, _ Path) []string { return a.groups },
 	// Resources of another service are not in the snapshot: always latent.
 	"service_resource": func(*account, principal, Path) []string { return nil },
@@ -131,6 +134,17 @@ var resolvers = map[string]func(a *account, p principal, path Path) []string{
 	// Customer-managed policies attached to the principal, directly or through
 	// its groups: AWS-managed policies cannot get new versions.
 	"own_policy": func(_ *account, p principal, _ Path) []string { return ownPolicies(p) },
+}
+
+// protected reports whether AWS refuses each change of a role by the account
+// itself. Those are service-linked roles
+// (https://docs.aws.amazon.com/IAM/latest/APIReference/API_AttachRolePolicy.html, UnmodifiableEntity)
+// and the roles of IAM Identity Center
+// (https://repost.aws/knowledge-center/identity-center-aws-reserved-sso, "protected role"; their path:
+// https://docs.aws.amazon.com/singlesignon/latest/userguide/referencingpermissionsets.html).
+func protected(arn string) bool {
+	_, name, _ := strings.Cut(arn, ":role/")
+	return strings.HasPrefix(name, "aws-service-role/") || strings.HasPrefix(name, "aws-reserved/sso.amazonaws.com/")
 }
 
 // ownPolicies lists the principal's own customer-managed policies, sorted.
@@ -208,6 +222,9 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 			case ok:
 				candidates := resolve(acct, p, path)
 				check, probe := latentCheck(meta.AccountID, target, path, p)
+				if target == "role" && len(acct.roles) > 0 {
+					check = nil // it has roles, although AWS protects them all
+				}
 				if path.Compare {
 					check = nil
 					reached := targetSet(evaluate(p, path.Actions, candidates, nil, "", path.SameTarget, acct.now))
