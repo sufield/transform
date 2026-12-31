@@ -2,6 +2,7 @@ package iam
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -13,9 +14,10 @@ import (
 // more access than p has: nothing if it can't. What can't be decided counts as
 // more, so a gap never reads as safe.
 func gives(p principal, a *account) func(target string) []string {
-	known := map[string][]string{}
-	direct := func(arn string) []string {
-		why, ok := known[arn]
+	type answer struct{ why, freed []string } // freed: the part of why that p gets by removing a block
+	known := map[string]answer{}
+	direct := func(arn string) answer {
+		got, ok := known[arn]
 		if !ok {
 			t := a.principals[arn]
 			joined := t
@@ -23,11 +25,47 @@ func gives(p principal, a *account) func(target string) []string {
 				joined = p
 				joined.policies = slices.Concat(p.policies, t.policies)
 			}
-			why = append(allowsMore(p, joined, a.now), canRaise(p, t, a.now)...)
-			known[arn] = why
+			allows := func(q principal) []string { return allowsMore(p, q, a.now) }
+			for _, lines := range unblock(p, joined, t, a.now, allows) {
+				got.freed = append(got.freed, lines...)
+			}
+			got.why = slices.Concat(allows(joined), canRaise(p, t, a.now), got.freed)
+			known[arn] = got
 		}
-		return why
+		return got
 	}
+	// opened returns the roles that arn can assume only after p removes a block
+	// of arn, and how p does that.
+	opens := map[string]map[string][]string{}
+	opened := func(arn string) map[string][]string {
+		out, ok := opens[arn]
+		if !ok {
+			if blocked := a.blockedRoles(arn); len(blocked) > 0 {
+				only := *a
+				only.roleTrust = blocked
+				t := a.principals[arn]
+				out = unblock(p, t, t, a.now, func(q principal) []string { return targetSet(assumeRole(q, &only)) })
+			}
+			opens[arn] = out
+		}
+		return out
+	}
+	// reached lists the roles that from can come to assume, without those in seen.
+	reached := func(from string, seen map[string]bool) []string {
+		var out []string
+		// A group assumes no role: that its members may is in what it allows.
+		for next := []string{from}; len(next) > 0; next = next[1:] {
+			for _, role := range slices.Concat(a.canAssume(next[0]), slices.Sorted(maps.Keys(opened(next[0])))) {
+				if !seen[role] {
+					seen[role] = true
+					out = append(out, role)
+					next = append(next, role)
+				}
+			}
+		}
+		return out
+	}
+	stronger := func(role string) bool { return len(direct(role).why) > 0 }
 	answers := map[string][]string{}
 	return func(target string) []string {
 		if target == p.arn || slices.Contains(p.groups, target) {
@@ -36,24 +74,61 @@ func gives(p principal, a *account) func(target string) []string {
 		if why, ok := answers[target]; ok {
 			return why
 		}
-		why := slices.Clone(direct(target))
-		// A group assumes no role: that its members may is in what it allows.
-		seen := map[string]bool{p.arn: true, target: true}
-		for next := slices.Clone(a.canAssume(target)); len(next) > 0; next = next[1:] {
-			role := next[0]
-			if seen[role] {
-				continue
-			}
-			seen[role] = true
-			if len(direct(role)) > 0 {
+		why := slices.Clone(direct(target).why)
+		roles := reached(target, map[string]bool{p.arn: true, target: true})
+		for _, role := range roles {
+			if stronger(role) {
 				why = append(why, "it can assume "+role)
+				why = append(why, direct(role).freed...)
 			}
-			next = append(next, a.canAssume(role)...)
+		}
+		for _, from := range append(roles, target) {
+			for role, lines := range opened(from) {
+				if role == p.arn || role == target {
+					continue
+				}
+				if stronger(role) || slices.ContainsFunc(reached(role, map[string]bool{p.arn: true, target: true, from: true, role: true}), stronger) {
+					why = append(why, lines...)
+				}
+			}
 		}
 		slices.Sort(why)
 		answers[target] = slices.Compact(why)
 		return answers[target]
 	}
+}
+
+// blockedRoles lists the roles that a user or role can't assume, but could
+// without its Deny and boundary, and with another version of its policies.
+func (a *account) blockedRoles(arn string) []roleRow {
+	out, ok := a.blocked[arn]
+	if t := a.principals[arn]; !ok && t.kind != "group" {
+		var allows document // of all versions of all its policies
+		add := func(d document) {
+			for _, s := range d.Statement {
+				if s.Effect == effectAllow {
+					allows.Statement = append(allows.Statement, s)
+				}
+			}
+		}
+		for _, pol := range t.policies {
+			add(pol.Doc)
+		}
+		for _, versions := range t.ownPolicies {
+			for _, v := range versions {
+				add(v.doc)
+			}
+		}
+		t.boundary, t.policies = nil, []policy{{Doc: allows}}
+		could, can := targetSet(assumeRole(t, a)), a.canAssume(arn)
+		for _, r := range a.roleTrust {
+			if slices.Contains(could, r.arn) && !slices.Contains(can, r.arn) {
+				out = append(out, r)
+			}
+		}
+		a.blocked[arn] = out
+	}
+	return out
 }
 
 // canAssume lists the roles that a user or role can assume in one step.
@@ -147,12 +222,21 @@ func settled(p principal, now time.Time) (policies, boundary document) {
 	return policies, boundary
 }
 
-// canRaise lists the ways p can add permissions to t itself: a policy for it or
-// for one of its groups, or another version of a policy that it has.
+// kinds is how the names of IAM's actions spell a kind of principal.
+var kinds = map[string]string{"user": "User", "role": "Role", "group": "Group"}
+
+// may reports whether p may do action on resource.
+func may(p principal, action, resource string, now time.Time) bool {
+	return evaluate(p, []string{action}, []string{resource}, nil, "", false, now) != nil
+}
+
+// canRaise lists the ways p can add any permission to t itself: a policy for it
+// or for one of its groups, or a new version of a policy that it has. unblock
+// has what depends on the rest of t's policies.
 func canRaise(p, t principal, now time.Time) []string {
 	var why []string
 	can := func(action, resource string) {
-		if evaluate(p, []string{action}, []string{resource}, nil, "", false, now) != nil {
+		if may(p, action, resource, now) {
 			why = append(why, "the principal can "+action+" on "+resource)
 		}
 	}
@@ -160,13 +244,13 @@ func canRaise(p, t principal, now time.Time) []string {
 		can("iam:Attach"+kind+"Policy", arn)
 		can("iam:Put"+kind+"Policy", arn)
 	}
-	add(map[string]string{"user": "User", "role": "Role", "group": "Group"}[t.kind], t.arn)
+	add(kinds[t.kind], t.arn)
 	for _, g := range t.groups {
 		add("Group", g)
 	}
 	for _, arn := range ownPolicies(t) {
 		can("iam:CreatePolicyVersion", arn)
-		if versions := t.ownPolicies[arn]; versions == nil || hasBroaderVersion(t, versions) {
+		if t.ownPolicies[arn] == nil { // the snapshot doesn't say what the versions are
 			can("iam:SetDefaultPolicyVersion", arn)
 		}
 	}

@@ -69,7 +69,10 @@ type principal struct {
 	arn, name, kind string
 	policies        []policy  // own and, for users, their groups' policies
 	boundary        *document // permissions boundary, nil without one
-	groups          []string  // groups a user belongs to
+	boundaryARN     string
+	groups          []string // groups a user belongs to
+	// every version of a customer-managed boundary, nil when the snapshot has none
+	boundaryVersions []policyVersion
 	// own customer-managed policies, attached directly or through a group,
 	// each with every version (nil when the snapshot has none)
 	ownPolicies map[string][]policyVersion
@@ -90,6 +93,7 @@ type account struct {
 	id                   string
 	principals           map[string]principal // users, roles and groups by ARN
 	assumes              map[string][]string  // see canAssume
+	blocked              map[string][]roleRow // see blockedRoles
 }
 
 // resolvers say which existing resources the path's first action must reach.
@@ -670,6 +674,14 @@ SELECT p.arn, p.permissions_boundary_arn, pol.policy
   LEFT JOIN iam_policy pol ON pol.arn = p.permissions_boundary_arn
  WHERE coalesce(p.permissions_boundary_arn, '') <> ''`
 
+// boundaryVersionsSQL joins each principal to every version of its boundary.
+const boundaryVersionsSQL = `
+SELECT p.arn, v.version_id, v.is_default, v.document
+  FROM (SELECT arn, permissions_boundary_arn FROM iam_user
+        UNION ALL SELECT arn, permissions_boundary_arn FROM iam_role) p
+  JOIN iam_policy_version v ON v.policy_arn = p.permissions_boundary_arn
+ ORDER BY 1, 2`
+
 const membershipSQL = `
 SELECT u.arn, json_extract(g.value, '$.Arn')
   FROM iam_user u, json_each(u.groups) g WHERE g.type = 'object'
@@ -770,7 +782,20 @@ func loadPrincipals(ctx context.Context, db *sql.DB, source string, bad *transfo
 			*bad = append(*bad, faults...)
 			return nil
 		}
-		out[index[owner]].boundary = &d
+		p := &out[index[owner]]
+		p.boundary, p.boundaryARN = &d, arn
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	err = query(ctx, db, boundaryVersionsSQL, func(c []sql.NullString) error {
+		d, faults := parseDocument(c[1].String, c[3].String, false)
+		if faults != nil {
+			return nil // versionsSQL reports it, once
+		}
+		p := &out[index[c[0].String]]
+		p.boundaryVersions = append(p.boundaryVersions, policyVersion{id: c[1].String, isDefault: c[2].String == "1", doc: d})
 		return nil
 	})
 	if err != nil {
@@ -807,7 +832,7 @@ func loadPrincipals(ctx context.Context, db *sql.DB, source string, bad *transfo
 // loadAccount reads what the resolvers need beyond the principals. Each
 // query reads one table; nothing here combines tables.
 func loadAccount(ctx context.Context, db *sql.DB, principals []principal, bad *transform.Violations) (*account, error) {
-	a := &account{trustedBy: map[string][]string{}, principals: map[string]principal{}, assumes: map[string][]string{}}
+	a := &account{trustedBy: map[string][]string{}, principals: map[string]principal{}, assumes: map[string][]string{}, blocked: map[string][]roleRow{}}
 	for _, p := range principals {
 		a.principals[p.arn] = p
 		switch p.kind {

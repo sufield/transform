@@ -109,7 +109,20 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
     Variables in the target's policies are read as the target.
   - It can assume a role that gives more, directly or through other roles.
   - The principal can raise it: attach or put a policy on it or on one of its groups,
-    or create or switch a version of a policy attached to it.
+    or create a version of a policy attached to it.
+  - The principal can remove or replace a `Deny` or the boundary of the target, and
+    that gives the target something the principal doesn't have (`iam/unblock.go`):
+
+    | What blocks the target | The principal may do one of these |
+    |---|---|
+    | a policy on the user or role | `iam:DetachUserPolicy` or, inline, `iam:DeleteUserPolicy`, on the user |
+    | its boundary | `iam:DeleteUserPermissionsBoundary` or `iam:PutUserPermissionsBoundary`, on the user |
+    | a policy of its group | `iam:DetachGroupPolicy`, `iam:DeleteGroupPolicy` or `iam:RemoveUserFromGroup`, on the group |
+    | a customer-managed policy or boundary | `iam:CreatePolicyVersion` on the policy, or `iam:SetDefaultPolicyVersion` if another version gives more |
+
+    For a role the actions have `Role` in place of `User`. What a policy allows goes with
+    its `Deny` when it is detached, deleted or left with its group. The same holds for
+    each role that the target can assume, and for a block that keeps it from a role.
 - A target that is allowed nothing gives nothing by itself: that it lacks a `Deny` or a
   boundary of the principal is not more access. So a `Deny` that keeps the principal from
   a strong role closes the path, also if a harmless role is left.
@@ -120,14 +133,18 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
     `s3:* (the principal's permissions boundary doesn't allow all of it)`. If the `Deny`
     has a `Condition`, it says `(the principal is denied it, with a Condition)`;
   - `it can assume <role>`: that role gives more;
-  - `the principal can iam:AttachUserPolicy on <user>`: how it can raise the target.
+  - `the principal can iam:AttachUserPolicy on <user>`: how it can raise the target;
+  - `the principal can iam:DetachUserPolicy on <user>, which removes its Deny`: how it can
+    take a block off the target, or off a role that the target can assume. If several
+    blocks hide the same thing, each has its own entry.
 - **transform compares IAM policies only.** A resource policy, such as one on a bucket
   or a key, can give the target more, and transform doesn't see it: a target that gets
   its access only that way counts as harmless.
 - What can't be decided counts as more. So does a `Condition` that both have, unless it
   is only about `aws:RequestedRegion` or `aws:SecureTransport`: any other, such as MFA,
   may be true for one caller and false for the other.
-- What the target's own boundary doesn't allow, or its own `Deny` blocks, doesn't count.
+- What the target's own boundary doesn't allow, or its own `Deny` blocks, doesn't count,
+  unless the principal can remove that block.
   A `Deny` that blocks only a part of an action pattern on a resource pattern, or that has
   another `Condition`, isn't taken off, so a target that is blocked can still count.
 - Who joins a group keeps its own policies, `Deny` and boundary, so only what the
