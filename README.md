@@ -125,8 +125,32 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
     each role that the target can assume, and for a block that keeps it from a role.
 - A target that is allowed nothing gives nothing by itself: that it lacks a `Deny` or a
   boundary of the principal is not more access. So a `Deny` that keeps the principal from
-  a strong role closes the path, also if a harmless role is left.
-- `permission_delta`, beside `granted_by`, lists what these targets give together:
+  a strong role closes the path, also if a harmless role is left, unless the principal can
+  remove that `Deny`.
+- **A principal that can remove its own `Deny` or boundary** (`iam/states.go`,
+  `iam/open.go`): each path is open if it is open once the principal has removed what it
+  can. It may do that with the actions of the table above on itself, its groups, its
+  policies and its boundary, or write an inline policy anew (`iam:PutUserPolicy`,
+  `iam:PutRolePolicy`, `iam:PutGroupPolicy`).
+  - Removing one `Deny` can allow removing the next. One that also blocks its own removal
+    stays.
+  - An `Allow` goes with its `Deny` when the policy is deleted or detached, and so does
+    what a group allowed when the principal leaves it. What the principal could do before
+    a removal still counts after it.
+  - `permission_delta` names the removals, only if the path needs them.
+- **Changing a role** (`usable` in `paths.json`: iam-005 and iam-009, and the fields of
+  their other controls) counts only if the role is the principal itself or one that it can
+  come to act as (`iam/usable.go`): assume it, change its trust policy, pass it to a service
+  that it trusts, or do so through another user or role that the principal can take over.
+  If the snapshot can't tell, the role counts: it trusts a service, and the principal may
+  use a path whose resources aren't in the snapshot, such as the code of functions.
+- **Roles that only AWS can change** are no targets for a change of the role, and can't be
+  raised or unblocked: service-linked roles (`/aws-service-role/`) and those of IAM Identity
+  Center (`/aws-reserved/sso.amazonaws.com/`). Assuming or passing them counts as before,
+  and so does a new version of a customer-managed policy that they have.
+- `permission_delta`, beside `granted_by`, lists what these targets give together, and the
+  removals of the principal's own blocks. Paths that don't use what a target has carry it
+  only for those removals:
   - what they are allowed and why it is more, as
     `s3:GetObject on arn:aws:s3:::b/* (the principal's policies don't allow all of it)`,
     `iam:CreateAccessKey (the principal is denied it)` or
@@ -136,7 +160,9 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
   - `the principal can iam:AttachUserPolicy on <user>`: how it can raise the target;
   - `the principal can iam:DetachUserPolicy on <user>, which removes its Deny`: how it can
     take a block off the target, or off a role that the target can assume. If several
-    blocks hide the same thing, each has its own entry.
+    blocks hide the same thing, each has its own entry;
+  - `the principal can iam:DeleteUserPolicy on <itself>, which removes its own Deny`: how it
+    can first take a block off itself.
 - **transform compares IAM policies only.** A resource policy, such as one on a bucket
   or a key, can give the target more, and transform doesn't see it: a target that gets
   its access only that way counts as harmless.
@@ -147,11 +173,25 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
   unless the principal can remove that block.
   A `Deny` that blocks only a part of an action pattern on a resource pattern, or that has
   another `Condition`, isn't taken off, so a target that is blocked can still count.
-- Who joins a group keeps its own policies, `Deny` and boundary, so only what the
-  group adds, and they don't block, counts.
+- Who joins a group keeps its own policies, `Deny` and boundary, but for those that it can
+  remove, so only what the group adds, and they don't block, counts.
 - If no user, role or group gives more, such a path is closed, also with `Resource: "*"`:
-  the snapshot has all of them. Paths that add a policy, and those on resources of other
-  services, still have the `latent` form.
+  the snapshot has all of them. The same holds for iam-005 and iam-009 if the account has
+  roles, but none that counts. Other paths that add a policy, and those on resources of
+  other services, still have the `latent` form.
+- What stays undecided or isn't followed:
+  - A principal that could first give itself the permission to remove its `Deny`: only the
+    path that gives it, such as iam-007, is open.
+  - What only another version of the principal's own policy allows: privesc2 says it, the
+    other paths don't.
+  - The actions of one path must be allowed at the same time, not one before a removal and
+    another after it.
+  - Whether the principal can use a role that trusts a service which no path uses: it counts
+    if the principal may pass it (`iam:PassRole`). A role that trusts only an identity
+    provider doesn't count.
+  - Above 200 ways to combine the removals of one principal, it counts as if all blocks
+    were gone and each `Allow` stayed. Above 32 mixes of groups that a user could be put
+    in, that user counts as able to do everything that its blocks allow.
 - Transform refuses a policy that doesn't follow AWS's grammar, such as one with
   a misspelled or repeated key: it is an input error that names the policy.
 - `internal/policydoc` parses AWS policy JSON, for iam, s3 and lambda. KMS and
