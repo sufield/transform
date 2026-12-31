@@ -195,7 +195,7 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
   |---|---|
   | `admin` | full access: `Action: "*"` on `Resource: "*"`, without a `Deny`, a boundary or a `Condition` |
   | `unknown` | something that the snapshot doesn't have |
-  | `sensitive` | someone who may read, open or destroy, on any resource. Read: stored data, such as secrets. Open: let themselves or others read it, such as by `s3:PutBucketPolicy`. Destroy: delete stored data, its backups or its key, turn off logging, monitoring or threat detection, or stop what runs, such as by `s3:DeleteBucket`, `cloudtrail:StopLogging` or `ec2:TerminateInstances`. The actions are in `iam/sensitive.json` |
+  | `sensitive` | someone who may read, open, destroy or remove a guard, on any resource. Read: stored data, such as secrets. Open: let themselves or others read it, such as by `s3:PutBucketPolicy`. Destroy: delete stored data, its backups or its key, turn off logging, monitoring or threat detection, or stop what runs, such as by `s3:DeleteBucket`, `cloudtrail:StopLogging` or `ec2:TerminateInstances`. Remove a guard: take away or weaken what protects stored data, its backups or the account, such as by `organizations:DetachPolicy`, `backup:DeleteBackupVaultLockConfiguration` or `s3:DeleteBucketPolicy`, which can remove a `Deny`. The actions are in `iam/sensitive.json` |
   | `limited` | anything else, such as writing logs |
 
   - The highest one counts, in the order of the table, for all targets of the path and for all
@@ -205,7 +205,8 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
     It is one example. Surely means that no `Condition` which the snapshot can't decide is in
     the way and that the `Allow` has a resource of the right type that isn't denied. Above the
     search limit only the targets themselves are looked at, so it can be absent. It is only
-    about reading and opening: if all that is sure is a deletion, it is absent too.
+    about reading and opening: if all that is sure is a deletion or a guard that
+    can be removed, it is absent too.
   - It follows each chain to the end: roles that the target can assume, pass or change, keys
     that it can make, policies that it can attach, and what it can create. Passing an admin
     role is `admin`, and so is a target that can create a role and give it a policy.
@@ -221,8 +222,8 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
     such a path; one that may assume a role of another account, also through
     `Resource: "*"`; one that may pass a role to a service that no path uses; and a path that
     was not worked out fully, unless one of its targets is surely an admin.
-  - `iam/sensitive.json` says how its actions were chosen, what each reads, opens or destroys and which
-    are left out, with the reason.
+  - `iam/sensitive.json` says how its actions were chosen, what each reads, opens, destroys
+    or guards and which are left out, with the reason.
   - **It is about IAM policies only.** A resource policy, such as one on a bucket, a key or a
     secret, can let the target read more, and transform doesn't see it. So `limited` can be
     too low.
@@ -274,8 +275,22 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
     `lambda:GetFunction` is, because it returns the source code.
   - `reaches` can be too low for ordinary writes, such as `s3:PutObject` and
     `dynamodb:PutItem`: they are `limited`, but they can overwrite data.
-    `dynamodb:BatchWriteItem` is `sensitive`, because it can also delete. Some services, such
-    as Connect, IoT, QuickSight and GameLift, weren't gone through for actions that destroy.
+    `dynamodb:BatchWriteItem` is `sensitive`, because it can also delete.
+  - `limited` can be too low for services that weren't gone through for actions that destroy
+    or remove a guard. `not_gone_through` in `iam/sensitive.json` names all 288 of them by
+    prefix. The larger ones are App Mesh, AppConfig, AppFlow, Athena, Bedrock AgentCore,
+    Billing and Budgets, Clean Rooms, CloudSearch, CodeCatalyst, CodeDeploy, Comprehend,
+    Connect, Control Tower, Data Pipeline, DataSync, DataZone, Direct Connect, EBS direct
+    APIs, Elastic Disaster Recovery, EMR on EKS, FinSpace, Fraud Detector, GameLift, Greengrass,
+    HealthOmics, IAM Identity Center, Image Builder, IoT and IoT SiteWise, IVS, Kendra, Lake
+    Formation, Lex, License Manager, Managed Blockchain, the Elemental media services,
+    Network Manager, OpsWorks, Outposts, Personalize, Pinpoint, Q Business, QuickSight, RAM,
+    Rekognition, Resource Groups, Roles Anywhere, Service Catalog, SES, SWF, Systems Manager
+    Incident Manager, Transcribe, Verified Permissions, Well-Architected and X-Ray. A few of
+    their actions are in the lists, such as those of Control Tower that disable a control.
+  - In the services that were gone through, actions that change a setting were looked at by
+    name only, so `limited` can be too low there too. Tags don't count, although a policy or a
+    backup plan can depend on them.
   - A role that can add users to a group is compared with what it has as captured. If it can
     also switch its own policy to a version that allows as much as the group does,
     `add_user_to_group` is still open, which is too much.

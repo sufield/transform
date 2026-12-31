@@ -90,6 +90,10 @@ func TestReaches(t *testing.T) {
 		{"key: only stops CloudTrail", []string{can(key, u+"bob")}, []setup{bob(can("cloudtrail:StopLogging", "*"))}, map[string]string{"create_access_key": "sensitive"}},
 		{"key: only stops instances", []string{can(key, u+"bob")}, []setup{bob(can("ec2:TerminateInstances", "*"))}, map[string]string{"create_access_key": "sensitive"}},
 		{"key: deletes, but a Deny covers every resource", []string{can(key, u+"bob")}, []setup{bob(can("s3:DeleteBucket "+logs, "*"), cannot("s3:DeleteBucket", "*"))}, map[string]string{"create_access_key": "limited"}},
+		{"key: only detaches an organization policy", []string{can(key, u+"bob")}, []setup{bob(can("organizations:DetachPolicy", "*"))}, map[string]string{"create_access_key": "sensitive"}},
+		{"key: only removes a backup lock", []string{can(key, u+"bob")}, []setup{bob(can("backup:DeleteBackupVaultLockConfiguration", "*"))}, map[string]string{"create_access_key": "sensitive"}},
+		{"key: only deletes a route", []string{can(key, u+"bob")}, []setup{bob(can("ec2:DeleteRoute", "*"))}, map[string]string{"create_access_key": "limited"}},
+		{"key: removes a guard, but a Deny covers every resource", []string{can(key, u+"bob")}, []setup{bob(can("s3:PutBucketVersioning "+logs, "*"), cannot("s3:PutBucketVersioning", "*"))}, map[string]string{"create_access_key": "limited"}},
 		{"key: only writes data", []string{can(key, u+"bob")}, []setup{bob(can("s3:PutObject dynamodb:PutItem", "*"))}, map[string]string{"create_access_key": "limited"}},
 		{"key: only the network interfaces of a function", []string{can(key, u+"bob")}, []setup{bob(can("ec2:CreateNetworkInterface ec2:DeleteNetworkInterface", "*"))}, map[string]string{"create_access_key": "limited"}},
 		{"pass: one that deletes", []string{can(lambda, "*")}, []setup{fn(can("kms:ScheduleKeyDeletion", "*"))}, map[string]string{pass: "sensitive"}},
@@ -205,7 +209,7 @@ func TestStoredData(t *testing.T) {
 		{name: "reads", bob: []string{can(code, "*"), can(objects, "*")}, want: u + "bob may s3:GetObject", level: "unknown"},
 		{name: "reads one bucket", bob: []string{can(code, "*"), can(objects, "arn:aws:s3:::b/*")}, want: u + "bob may s3:GetObject", level: "unknown"},
 		{name: "opens", bob: []string{can(code, "*"), can("kms:PutKeyPolicy", "*")}, want: u + "bob may kms:PutKeyPolicy", level: "unknown"},
-		{name: "deletes, which is not about reading", bob: []string{can(code, "*"), can("s3:DeleteObject cloudtrail:StopLogging", "*")}, level: "unknown"},
+		{name: "deletes, which is not about reading", bob: []string{can(code, "*"), can("s3:DeleteObject cloudtrail:StopLogging s3:DeleteBucketPolicy", "*")}, level: "unknown"},
 		{name: "reads before opens", bob: []string{can(code, "*"), can("kms:PutKeyPolicy sqs:ReceiveMessage", "*")}, want: u + "bob may sqs:ReceiveMessage", level: "unknown"},
 		{name: "another one reads", bob: []string{can(code, "*")}, x: []string{can(objects, "*")}, want: r + "x may s3:GetObject", level: "unknown"},
 		{name: "a role of another account, and reads", bob: []string{can("sts:AssumeRole", "arn:aws:iam::111111111111:role/x"), can(objects, "*")}, want: u + "bob may s3:GetObject", level: "unknown"},
@@ -271,6 +275,7 @@ func TestSensitiveActions(t *testing.T) {
 		Actions  map[string]string
 		Opens    map[string]string
 		Destroys map[string]string
+		Guards   map[string]string
 		On       map[string][]string
 		Out      map[string]string `json:"left_out"`
 	}
@@ -288,7 +293,7 @@ func TestSensitiveActions(t *testing.T) {
 		}
 	}
 	seen := map[string]bool{}
-	for name, actions := range map[string]map[string]string{"actions": list.Actions, "opens": list.Opens, "destroys": list.Destroys} {
+	for name, actions := range map[string]map[string]string{"actions": list.Actions, "opens": list.Opens, "destroys": list.Destroys, "guards": list.Guards} {
 		for action, why := range actions {
 			if !form.MatchString(action) || why == "" {
 				t.Errorf("%q: %q", action, why)
@@ -296,7 +301,7 @@ func TestSensitiveActions(t *testing.T) {
 			if seen[action] || out[action] {
 				t.Errorf("%s is there twice", action)
 			}
-			if seen[action] = true; (len(list.On[action]) > 0) != (name != "destroys") {
+			if seen[action] = true; (len(list.On[action]) > 0) != (name == "actions" || name == "opens") {
 				t.Errorf("%s of %s: on is %q", action, name, list.On[action])
 			}
 		}
@@ -307,7 +312,13 @@ func TestSensitiveActions(t *testing.T) {
 			t.Errorf("%s isn't there", action)
 		}
 	}
-	for _, action := range []string{"s3:PutObject", "dynamodb:PutItem"} {
+	for _, action := range strings.Fields(`organizations:DetachPolicy organizations:DeletePolicy backup:DeleteBackupVaultLockConfiguration
+		s3:PutBucketVersioning s3:PutBucketPublicAccessBlock s3:BypassGovernanceRetention s3:DeleteBucketPolicy`) {
+		if list.Guards[action] == "" {
+			t.Errorf("%s isn't there", action)
+		}
+	}
+	for _, action := range []string{"s3:PutObject", "dynamodb:PutItem", "ec2:DeleteRoute", "iam:DeleteUser", "iam:DeleteRole"} {
 		if !out[action] {
 			t.Errorf("no reason why %s is left out", action)
 		}

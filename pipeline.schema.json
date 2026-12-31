@@ -519,7 +519,7 @@
           }
         },
         "reaches": {
-          "description": "The most that the principal can reach through the path, along any chain, by IAM policies only. admin: full access. unknown: the snapshot can't tell, such as the role of a function, or the search was not worked out fully. sensitive: reads stored data, such as secrets, opens it to someone, or destroys: deletes stored data, its backups or its key, turns off logging, monitoring or threat detection, or stops what runs. limited: anything else. The highest one that applies, in this order. It is not a severity.",
+          "description": "The most that the principal can reach through the path, along any chain, by IAM policies only. admin: full access. unknown: the snapshot can't tell, such as the role of a function, or the search was not worked out fully. sensitive: reads stored data, such as secrets, opens it to someone, destroys (deletes stored data, its backups or its key, turns off logging, monitoring or threat detection, or stops what runs), or removes a guard, such as a policy with a Deny, a lock or a block on public access. limited: anything else. The highest one that applies, in this order. It is not a severity.",
           "enum": [
             "admin",
             "unknown",
@@ -528,7 +528,7 @@
           ]
         },
         "stored_data": {
-          "description": "Only beside reaches: unknown. Who can surely read stored data through the path, or open it to someone, and by which action: one example. It never names an action that destroys. It is absent if nobody surely can read or open, also if a Condition that the snapshot can't decide is in the way.",
+          "description": "Only beside reaches: unknown. Who can surely read stored data through the path, or open it to someone, and by which action: one example. It never names an action that destroys or removes a guard. It is absent if nobody surely can read or open, also if a Condition that the snapshot can't decide is in the way.",
           "type": "string",
           "minLength": 1
         },
