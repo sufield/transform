@@ -70,7 +70,7 @@ var (
 		iam:DetachGroupPolicy iam:DeleteGroupPolicy iam:RemoveUserFromGroup iam:SetDefaultPolicyVersion iam:CreatePolicyVersion
 		iam:PutUserPolicy iam:PutGroupPolicy iam:AttachUserPolicy iam:AttachGroupPolicy`)
 	plain    = strings.Fields(`s3:GetObject s3:PutObject sts:AssumeRole`)
-	creates  = strings.Fields(`iam:CreateUser iam:CreateRole iam:CreateGroup`)
+	creates  = strings.Fields(`iam:CreateUser iam:CreateRole iam:CreateGroup iam:DeleteRole`)
 	services = strings.Fields(`iam:PassRole lambda:CreateFunction lambda:InvokeFunction lambda:UpdateFunctionCode`)
 )
 
@@ -80,6 +80,9 @@ func namesOf(kind string) []string {
 
 // alike returns the one of namesOf that the same clauses hit.
 func alike(arn string) string {
+	if slices.Contains(roles, arn) {
+		return arn
+	}
 	kind, name, _ := strings.Cut(strings.TrimPrefix(arn, acct), "/")
 	switch {
 	case name == "n1":
@@ -130,6 +133,14 @@ func randomWorld(r *rand.Rand) world {
 				c.res = one(slices.Concat(existing(), prefixes))
 			}
 			out = append(out, c)
+		}
+		if n > 1 && r.Float64() < .15 { // one role, made anew
+			on := one(roles)
+			for _, act := range []string{"iam:DeleteRole", "iam:CreateRole", one([]string{"iam:PutRolePolicy", "iam:AttachRolePolicy"}), "iam:DetachRolePolicy", "iam:DeleteRolePolicy"} {
+				if r.Float64() < .85 {
+					out = append(out, clause{act: act, res: on})
+				}
+			}
 		}
 		if n > 1 && r.Float64() < .3 { // all of one path
 			for _, act := range longer["passrole_createfunction"] {
@@ -664,6 +675,11 @@ func (w world) actors(now *view, raising bool) map[string][]*view {
 					as[h.arn] = w.views(h, nil, nil, false, nil, false, func(*view, string, string) bool { return false })
 				}
 			}
+			if h.kind == "Role" && !isNew && raising && (can("iam:PutRolePolicy", h.arn) || can("iam:AttachRolePolicy", h.arn)) && can("iam:CreateRole", h.arn) && w.free(h.arn, all) {
+				more := []clause{{act: "*", res: "*"}} // made anew, with this
+				as[h.arn] = []*view{w.views(holder{arn: h.arn, kind: "Role", boundary: -1}, nil, more, false, nil, false, func(*view, string, string) bool { return false })[0]}
+				continue
+			}
 			if as[h.arn] == nil || with[h.arn] == powers {
 				continue
 			}
@@ -714,13 +730,26 @@ func (w world) actors(now *view, raising bool) map[string][]*view {
 	}
 }
 
-// makes says what whoever now can act as may do together.
+// makes says what whoever now can act as may do together. iam:CreateRole counts on
+// a role that exists only if they can delete it.
 func (w world) makes(now *view) func(act, res string) bool {
 	var all []*view
 	for _, views := range w.actors(now, false) {
 		all = append(all, views...)
 	}
-	return together(all)
+	can := together(all)
+	return func(act, res string) bool { return can(act, res) && (act != "iam:CreateRole" || w.free(res, all)) }
+}
+
+// free reports whether nobody has the name of a role, or all can delete who has it.
+func (w world) free(role string, all []*view) bool {
+	i := slices.IndexFunc(w.holders, func(h holder) bool { return h.arn == role })
+	if i < 0 {
+		return true
+	}
+	h := w.holders[i]
+	can := together(slices.DeleteFunc(slices.Clone(all), func(v *view) bool { return v.arn == role })) // it can't go on without itself
+	return !fixed(role) && can("iam:DeleteRole", role) && (h.attached == nil || can("iam:DetachRolePolicy", role)) && (h.inline == nil || can("iam:DeleteRolePolicy", role))
 }
 
 // inTeam reports whether u may do more than first in a group that now puts it in.
@@ -761,7 +790,11 @@ func (w world) aNew(first, now *view, makes func() func(act, res string) bool, d
 		if acts == nil {
 			acts = []string{fields[c.field]}
 		}
-		for _, arn := range fresh[c.kind] {
+		names := fresh[c.kind]
+		if c.kind == "Role" {
+			names = slices.Concat(names, roles)
+		}
+		for _, arn := range names {
 			h := holder{arn: arn, kind: c.kind, boundary: -1}
 			if does(arn, acts...) && (c.more == nil || c.more(h)) && makes()("iam:Create"+c.kind, arn) {
 				out[c.field] = append(out[c.field], arn)

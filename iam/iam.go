@@ -96,7 +96,7 @@ type account struct {
 	blocked              map[string][]roleRow // see blockedRoles
 	taken                map[string][]string  // see takes
 	arnOf                string               // the start of its users', roles' and groups' ARNs
-	inUse                map[string]bool      // the names that AWS wouldn't take again: see nameKey
+	inUse                map[string]string    // who has each name now: see nameKey
 	paths                []Path               // the embedded catalog
 }
 
@@ -837,10 +837,10 @@ func loadPrincipals(ctx context.Context, db *sql.DB, source string, bad *transfo
 // loadAccount reads what the resolvers need beyond the principals. Each
 // query reads one table; nothing here combines tables.
 func loadAccount(ctx context.Context, db *sql.DB, principals []principal, bad *transform.Violations) (*account, error) {
-	a := &account{trustedBy: map[string][]string{}, principals: map[string]principal{}, assumes: map[string][]string{}, blocked: map[string][]roleRow{}, taken: map[string][]string{}, inUse: map[string]bool{}}
+	a := &account{trustedBy: map[string][]string{}, principals: map[string]principal{}, assumes: map[string][]string{}, blocked: map[string][]roleRow{}, taken: map[string][]string{}, inUse: map[string]string{}}
 	for _, p := range principals {
 		a.principals[p.arn] = p
-		a.inUse[nameKey(p.arn)] = true
+		a.inUse[nameKey(p.arn)] = p.arn
 		switch p.kind {
 		case "user":
 			a.users = append(a.users, p.arn)

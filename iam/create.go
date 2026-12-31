@@ -129,15 +129,15 @@ const maxNames = 5000
 // iamName is what AWS takes as the name of a user, role or group, without its path.
 var iamName = regexp.MustCompile(`^[\w+=,.@-]+$`)
 
-// newName returns the ARN of a user, role or group that isn't in the snapshot
-// and on which all needs are met, or "" if there is none. It ends in * if
-// maxNames was too few to tell.
+// newName returns the ARN of a new user, role or group whose name is free and on
+// which all needs are met, or "" if there is none. It ends in * if maxNames was
+// too few to tell.
 //
 // Only the Resource patterns of the needs' statements tell names apart. So it
 // adds one character at a time: one that a pattern has next, or one that none
 // has, which stands for all others. Two beginnings that are at the same places
 // of the same patterns go on alike, so one of them is enough.
-func (a *account) newName(kind string, needs ...need) string {
+func (a *account) newName(kind string, free func(arn string) bool, needs ...need) string {
 	var patterns []string
 	place := map[string]int{}
 	allows := make([]map[int]bool, len(needs)) // the patterns of each need's Allows; nil: a NotResource, which has no end
@@ -176,7 +176,7 @@ func (a *account) newName(kind string, needs ...need) string {
 		}
 	}
 	ok := func(arn string) bool {
-		return iamName.MatchString(arn[strings.LastIndex(arn, "/")+1:]) && !a.inUse[nameKey(arn)] &&
+		return iamName.MatchString(arn[strings.LastIndex(arn, "/")+1:]) && free(arn) &&
 			!slices.ContainsFunc(needs, func(n need) bool { return !n.met(arn, a.now) })
 	}
 
@@ -257,7 +257,7 @@ func (a *account) newName(kind string, needs ...need) string {
 				}
 				return to.arn
 			}
-			if !a.inUse[nameKey(to.arn)] { // else a longer one may do
+			if free(to.arn) { // else a longer one may do
 				seen[key] = true
 			}
 			next = append(next, to)
@@ -299,6 +299,41 @@ func nameKey(arn string) string {
 	return kind + "/" + strings.ToLower(name[strings.LastIndex(name, "/")+1:])
 }
 
+// freeFor says whether who can give a name to something new: nobody has it, or a
+// role that they can delete first. A new user or group in the place of an
+// old one gives nothing that a policy for the old one doesn't.
+func (a *account) freeFor(who []principal) func(arn string) bool {
+	return func(arn string) bool {
+		old := a.inUse[nameKey(arn)]
+		return old == "" || a.principals[old].kind == "role" && !slices.ContainsFunc(a.unmaking(old), func(action string) bool {
+			return !a.unmakes(who, action, old)
+		})
+	}
+}
+
+// unmakes reports whether one of who may do an action of unmaking on a role. The
+// role itself can't: it would be gone before it is made anew.
+func (a *account) unmakes(who []principal, action, role string) bool {
+	return slices.ContainsFunc(who, func(p principal) bool { return p.arn != role && may(p, action, role, a.now) })
+}
+
+// unmaking lists the actions that delete a role. AWS deletes none that still has
+// policies. One in an instance profile has to leave it too, which the snapshot
+// can't tell (https://docs.aws.amazon.com/IAM/latest/APIReference/API_DeleteRole.html).
+func (a *account) unmaking(role string) []string {
+	out := []string{"iam:DeleteRole"}
+	for _, pol := range a.principals[role].policies {
+		action := "iam:DetachRolePolicy"
+		if strings.HasPrefix(pol.Source, "inline:") {
+			action = "iam:DeleteRolePolicy"
+		}
+		if !slices.Contains(out, action) {
+			out = append(out, action)
+		}
+	}
+	return out
+}
+
 // openNew returns the grants of a path of s that reach a user, role or group that
 // doesn't exist yet, and permission_delta: how it is made, and what gives it more
 // access than the principal has. Whoever the principal can act as may create it,
@@ -335,7 +370,10 @@ func (a *account) openNew(s ownState, own []ownState, way []int, path Path) (gra
 		if found.arn == "" {
 			continue
 		}
-		undecided := found.undecided
+		undecided, instead := found.undecided, ""
+		if a.inUse[nameKey(found.arn)] != "" {
+			instead = "which takes the place of the one that exists"
+		}
 		if path.Compare && more == nil {
 			on := principal{arn: found.arn, kind: kind}
 			more = canRaise(func(action, resource string) bool { return anyMay(s.all, action, resource, a.now) }, on)
@@ -346,12 +384,12 @@ func (a *account) openNew(s ownState, own []ownState, way []int, path Path) (gra
 			if len(g[i].Targets) == 0 && g[i].Latent == "" {
 				continue // of an action on something else
 			}
-			g[i].Targets, g[i].Latent = nil, "can reach a new "+kind+", such as "+found.arn+", which doesn't exist yet"
+			g[i].Targets, g[i].Latent = nil, "can reach a new "+kind+", such as "+found.arn+", "+cmp.Or(instead, "which doesn't exist yet")
 			g[i].UndecidedConditions = union(g[i].UndecidedConditions, undecided)
 		}
 		if g != nil {
 			grants = mergeGrants(grants, g)
-			delta = slices.Concat(delta, []string{found.how}, more)
+			delta = slices.Concat(delta, found.how, more)
 		}
 	}
 	return grants, delta
@@ -383,55 +421,66 @@ func withoutDeny(p principal) principal {
 
 // made is a user, role or group that can be made.
 type made struct {
-	arn, how  string
+	arn       string
+	how       []string // who makes it and how, for permission_delta
 	undecided []string // the Conditions of making it
 }
 
 // make returns a new user, role or group on which needs are met and that the
 // principal can create in state s, itself or as somebody else.
 func (a *account) make(s ownState, kind string, needs ...need) made {
-	if a.newName(kind, needs...) == "" {
+	if a.newName(kind, func(string) bool { return true }, needs...) == "" {
 		return made{} // whoever creates it
 	}
 	does := map[string]string{"user": "a user without policies", "group": "a group without policies", "role": "a role that trusts whom the principal wants"}[kind]
 	action := "iam:Create" + kinds[kind]
-	by := func(who []principal) (string, need) {
-		c := creators(who, kind)
-		return a.newName(kind, append(slices.Clip(needs), c)...), c
+	type actor struct {
+		name string
+		who  []principal
 	}
-	line := func(who, arn string, c need) made {
-		conditions := a.undecided(c, arn)
-		how := who + " can " + action + " on " + arn + ", which makes " + does
-		if len(conditions) > 0 {
-			var bare []string
-			for _, u := range conditions {
-				bare = append(bare, strings.TrimPrefix(u, action+" "))
-			}
-			how += " (undecided: " + strings.Join(bare, ", ") + ")"
+	try := func(actors []actor) made {
+		var all []principal
+		for _, x := range actors {
+			all = append(all, x.who...)
 		}
-		return made{arn, how, conditions}
+		for _, x := range actors {
+			c := creators(x.who, kind)
+			arn := a.newName(kind, a.freeFor(all), append(slices.Clip(needs), c)...)
+			if arn == "" {
+				continue
+			}
+			conditions := a.undecided(c, arn)
+			how := x.name + " can " + action + " on " + arn + ", which makes " + does
+			if len(conditions) > 0 {
+				how += " (undecided: " + strings.ReplaceAll(strings.Join(conditions, ", "), action+" ", "") + ")"
+			}
+			lines := []string{how}
+			if old := a.inUse[nameKey(arn)]; old != "" {
+				for _, action := range a.unmaking(old) {
+					by := actors[slices.IndexFunc(actors, func(x actor) bool { return a.unmakes(x.who, action, old) })]
+					lines = append(lines, by.name+" can "+action+" on "+old+", which lets it make that role anew")
+				}
+			}
+			return made{arn, lines, conditions}
+		}
+		return made{}
 	}
-	if arn, c := by(s.all); arn != "" {
-		return line("the principal", arn, c)
+	if m := try([]actor{{"the principal", s.all}}); m.arn != "" {
+		return m
 	}
 	others := s.makes()
-	isNew := func(arn string) int { return strings.Compare(arn, a.principals[arn].arn) } // 0 or 1
-	order := slices.SortedFunc(maps.Keys(others), func(x, y string) int {                // a new one comes last
-		return cmp.Or(isNew(x)-isNew(y), strings.Compare(x, y))
-	})
-	for _, who := range order {
-		arn, c := by(others[who])
+	actors := []actor{{"the principal, once it is in another group or a block is off it,", others[s.arn]}}
+	var last []actor
+	for _, arn := range slices.Sorted(maps.Keys(others)) {
 		switch {
-		case arn == "":
-		case who == s.arn:
-			return line("the principal, once it is in another group or a block is off it,", arn, c)
-		case isNew(who) > 0:
-			return line("the principal can act as a new user, such as "+who+", which", arn, c)
+		case arn == s.arn:
+		case a.principals[arn].arn == "":
+			last = append(last, actor{"the principal can act as a new user, such as " + arn + ", which", others[arn]})
 		default:
-			return line("the principal can act as "+who+", which", arn, c)
+			actors = append(actors, actor{"the principal can act as " + arn + ", which", others[arn]})
 		}
 	}
-	return made{}
+	return try(append(actors, last...))
 }
 
 // undecided returns the Conditions that decide whether n is met on arn, each
@@ -483,7 +532,7 @@ func (a *account) joins(s ownState, t principal) []string {
 		}
 	}
 	if g := a.make(s, "group", need{s.all, []string{"iam:AddUserToGroup"}}, raise(s.all, "group")); g.arn != "" {
-		why = slices.Concat(why, []string{g.how, join(g.arn)}, canRaise(may, principal{arn: g.arn, kind: "group"}))
+		why = slices.Concat(why, g.how, []string{join(g.arn)}, canRaise(may, principal{arn: g.arn, kind: "group"}))
 	}
 	return why
 }

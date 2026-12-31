@@ -293,3 +293,58 @@ func TestUserPutInAGroup(t *testing.T) {
 		})
 	}
 }
+
+// Deleting a role and creating it again writes its trust policy anew. That matters
+// where the principal may do so only on names that exist.
+func TestRoleMadeAnew(t *testing.T) {
+	const his = acct + "role/his"
+	const both = "iam:CreateRole iam:DeleteRole iam:AttachRolePolicy"
+	attached := func(t *testing.T, db *sql.DB) {
+		exec(t, db, `UPDATE iam_role SET attached_policy_arns = json_array(?) WHERE arn = ?`, managed(t, db, "his", readObjects), his)
+	}
+	inlined := func(t *testing.T, db *sql.DB) { inline(t, db, "iam_role", his, readObjects) }
+	for _, c := range []struct {
+		name  string
+		mine  []string
+		setup func(t *testing.T, db *sql.DB)
+		open  bool
+	}{
+		{name: "delete, create, attach", mine: []string{can(both, his)}, open: true},
+		{name: "without the delete", mine: []string{can("iam:CreateRole iam:AttachRolePolicy", his)}},
+		{name: "without a policy for it", mine: []string{can("iam:CreateRole iam:DeleteRole", his)}},
+		{name: "delete another one", mine: []string{can("iam:CreateRole iam:AttachRolePolicy", his), can("iam:DeleteRole", acct+"role/x")}},
+		{name: "it has a policy", mine: []string{can(both, his)}, setup: attached},
+		{name: "it has a policy, which the principal can detach", mine: []string{can(both+" iam:DetachRolePolicy", his)}, setup: attached, open: true},
+		{name: "it has an inline policy", mine: []string{can(both+" iam:DetachRolePolicy", his)}, setup: inlined},
+		{name: "it has an inline policy, which the principal can delete", mine: []string{can(both+" iam:DeleteRolePolicy", his)}, setup: inlined, open: true},
+		{name: "in another path", mine: []string{can("iam:CreateRole iam:AttachRolePolicy", acct+"role/x/his"), can("iam:DeleteRole", his)}, open: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			db := newDB(t)
+			me := user(t, db, "me", managed(t, db, "p", policyDoc("", c.mine...)))
+			serviceRole(t, db, "his", trustAWS(acct+"user/gone"))
+			if c.setup != nil {
+				c.setup(t, db)
+			}
+			s := run(t, db)
+			got := newTargets(s, me, "attach_role_policy")
+			if (len(got) == 1) != c.open {
+				t.Fatalf("new targets %q, want open %v", got, c.open)
+			}
+			line := "the principal can iam:DeleteRole on " + his + ", which lets it make that role anew"
+			if delta := deltaOf(t, s, me, "attach_role_policy"); c.open && !slices.Contains(delta, line) {
+				t.Errorf("permission_delta %q, want %q", delta, line)
+			}
+		})
+	}
+}
+
+// A role can't delete itself and go on.
+func TestRoleMakesItselfAnew(t *testing.T) {
+	db := newDB(t)
+	r := role(t, db, "r", managed(t, db, "p", policyDoc("", can("iam:CreateRole iam:DeleteRole iam:DetachRolePolicy", acct+"role/r"))))
+	role(t, db, "other")
+	if got := run(t, db).Fields(r); got != nil {
+		t.Errorf("open: %q", got)
+	}
+}

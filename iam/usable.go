@@ -26,7 +26,7 @@ type permits func(action, resource string) bool
 func (a *account) actsAs(own []principal, raising bool) map[string][]principal {
 	p := own[len(own)-1]
 	as, order := map[string][]principal{p.arn: own}, []string{p.arn}
-	newUser := ""
+	newUser, added := "", map[string]bool{} // not as in the snapshot
 	var newGroup []principal
 	for before := 0; ; {
 		var all, writers []principal
@@ -52,7 +52,7 @@ func (a *account) actsAs(own []principal, raising bool) map[string][]principal {
 		}
 		for _, arn := range slices.Clone(order) {
 			for i, q := range as[arn] {
-				for _, next := range a.takes(q, i == 0 && arn != p.arn && a.principals[arn].arn != "") {
+				for _, next := range a.takes(q, i == 0 && arn != p.arn && !added[arn]) {
 					if as[next] == nil {
 						as[next] = []principal{a.principals[next]}
 						order = append(order, next)
@@ -76,27 +76,28 @@ func (a *account) actsAs(own []principal, raising bool) map[string][]principal {
 				joins = append(joins, a.principals[g])
 			}
 		}
+		free := a.freeFor(writers)
 		user, credentials := creators(writers, "user"), need{all, []string{"iam:CreateAccessKey", "iam:CreateLoginProfile"}}
 		if raising { // a new one with a policy of its own may do everything
 			if newGroup == nil {
-				if g := a.newName("group", creators(writers, "group"), raise(writers, "group"), need{writers, []string{"iam:AddUserToGroup"}}); g != "" {
+				if g := a.newName("group", free, creators(writers, "group"), raise(writers, "group"), need{writers, []string{"iam:AddUserToGroup"}}); g != "" {
 					newGroup = []principal{withPolicy(principal{arn: g, kind: "group"}, everything)}
 				}
 			}
 			joins = append(joins, newGroup...)
 			for _, x := range []principal{
-				{kind: "role", arn: a.newName("role", creators(writers, "role"), raise(writers, "role"))},
-				{kind: "user", arn: a.newName("user", user, credentials, raise(writers, "user"))},
+				{kind: "role", arn: a.newName("role", free, creators(writers, "role"), raise(writers, "role"))},
+				{kind: "user", arn: a.newName("user", free, user, credentials, raise(writers, "user"))},
 			} {
 				if x.arn != "" && as[x.arn] == nil {
-					as[x.arn] = []principal{withPolicy(x, everything)}
+					as[x.arn], added[x.arn] = []principal{withPolicy(x, everything)}, true
 					order = append(order, x.arn)
 				}
 			}
 		}
 		if newUser == "" && len(joins) > 0 {
-			if newUser = a.newName("user", user, credentials); newUser != "" && as[newUser] == nil {
-				as[newUser] = []principal{{arn: newUser, kind: "user"}}
+			if newUser = a.newName("user", free, user, credentials); newUser != "" && as[newUser] == nil {
+				as[newUser], added[newUser] = []principal{{arn: newUser, kind: "user"}}, true
 				order = append(order, newUser)
 			}
 		}
@@ -173,7 +174,7 @@ func (t principal) join(g principal) principal {
 var writes = strings.Fields(`iam:AddUserToGroup iam:RemoveUserFromGroup iam:CreatePolicyVersion iam:SetDefaultPolicyVersion
 	iam:AttachUserPolicy iam:PutUserPolicy iam:DetachUserPolicy iam:DeleteUserPolicy iam:DeleteUserPermissionsBoundary iam:PutUserPermissionsBoundary
 	iam:AttachRolePolicy iam:PutRolePolicy iam:DetachRolePolicy iam:DeleteRolePolicy iam:DeleteRolePermissionsBoundary iam:PutRolePermissionsBoundary
-	iam:AttachGroupPolicy iam:PutGroupPolicy iam:DetachGroupPolicy iam:DeleteGroupPolicy iam:CreateUser iam:CreateRole iam:CreateGroup`)
+	iam:AttachGroupPolicy iam:PutGroupPolicy iam:DetachGroupPolicy iam:DeleteGroupPolicy iam:CreateUser iam:CreateRole iam:CreateGroup iam:DeleteRole`)
 
 // changesIAM reports whether an Allow of q has one of writes: who has none is
 // left out early.
