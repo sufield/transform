@@ -246,3 +246,50 @@ func TestNameTooHardToTell(t *testing.T) {
 		}
 	}
 }
+
+// A user that exists gives more too if the principal can put it in a group that
+// does, also where the principal's own Deny keeps it from joining that group itself.
+func TestUserPutInAGroup(t *testing.T) {
+	const bob = acct + "user/bob"
+	for _, c := range []struct {
+		name  string
+		mine  []string
+		his   string // bob's policy
+		group string // the policy of the group team
+		in    bool   // bob is in it
+		want  string // a line of permission_delta; "": closed
+	}{
+		{name: "a strong group", mine: []string{can("iam:AddUserToGroup iam:CreateAccessKey", "*"), cannot("s3:*", "*")}, group: allow("s3:*", "*"),
+			want: "the principal can iam:AddUserToGroup on " + acct + "group/team, which gives " + bob + " more access"},
+		{name: "a group that gives nothing more", mine: []string{can("iam:AddUserToGroup iam:CreateAccessKey s3:GetObject", "*")}, group: readObjects},
+		{name: "without the permission", mine: []string{can("iam:CreateAccessKey", "*")}, group: allow("s3:*", "*")},
+		{name: "on another group", mine: []string{can("iam:CreateAccessKey", "*"), can("iam:AddUserToGroup", acct+"group/other")}, group: allow("s3:*", "*")},
+		{name: "his own Deny", mine: []string{can("iam:AddUserToGroup iam:CreateAccessKey", "*")}, his: denyAll, group: allow("s3:*", "*")},
+		{name: "his own Deny, that the principal can remove", mine: []string{can("iam:AddUserToGroup iam:CreateAccessKey iam:DetachUserPolicy", "*")}, his: denyAll, group: allow("s3:*", "*"),
+			want: "the principal can iam:DetachUserPolicy on " + bob + ", which removes its Deny"},
+		{name: "a member already", mine: []string{can("iam:AddUserToGroup iam:CreateAccessKey s3:*", "*")}, group: allow("s3:*", "*"), in: true},
+		{name: "a group that the principal can raise", mine: []string{can("iam:AddUserToGroup iam:CreateAccessKey iam:PutGroupPolicy", "*")}, group: `{"Statement":[]}`,
+			want: "the principal can iam:PutGroupPolicy on " + acct + "group/team"},
+		{name: "a new group", mine: []string{can("iam:AddUserToGroup iam:CreateAccessKey iam:PutGroupPolicy iam:CreateGroup", acct+"group/x"), can("iam:CreateAccessKey", "*")}, group: `{"Statement":[]}`,
+			want: "the principal can iam:CreateGroup on " + acct + "group/x, which makes a group without policies"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			db := newDB(t)
+			me := user(t, db, "me", managed(t, db, "p", policyDoc("", c.mine...)))
+			his := c.his
+			if his == "" {
+				his = `{"Statement":[]}`
+			}
+			user(t, db, "bob", managed(t, db, "his", his))
+			g := group(t, db, "team", managed(t, db, "team", c.group))
+			if c.in {
+				member(t, db, bob, g)
+			}
+			s := run(t, db)
+			got := deltaOf(t, s, me, "create_access_key")
+			if (s.Evidence(me, "create_access_key") != nil) != (c.want != "") || c.want != "" && !slices.Contains(got, c.want) {
+				t.Errorf("permission_delta %q, want %q", got, c.want)
+			}
+		})
+	}
+}

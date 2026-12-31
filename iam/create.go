@@ -454,24 +454,28 @@ func (a *account) undecided(n need, arn string) []string {
 	return best
 }
 
-// joins says what a new user gets from the groups that the principal can put it
-// in, and doesn't have: also from a new group. It is nil if there is nothing.
-func (a *account) joins(s ownState) []string {
+// joins says what a user t gets from the groups that the principal can put it in,
+// and that the principal doesn't have: also from a new group. It is nil if there is
+// nothing. t without an ARN is a new user.
+func (a *account) joins(s ownState, t principal) []string {
 	var why []string
 	p := s.all[0] // more access is more than it has as captured
 	may := func(action, resource string) bool { return anyMay(s.all, action, resource, a.now) }
 	allows := func(q principal) []string { return allowsMore(p, q, a.now) }
 	join := func(g string) string {
-		return "the principal can iam:AddUserToGroup on " + g + ", which gives the new user more access"
+		return "the principal can iam:AddUserToGroup on " + g + ", which gives " + cmp.Or(t.arn, "the new user") + " more access"
 	}
 	for _, arn := range a.groups {
-		if !may("iam:AddUserToGroup", arn) {
+		if slices.Contains(t.groups, arn) || !may("iam:AddUserToGroup", arn) {
 			continue
 		}
 		g := a.principals[arn]
-		in := principal{kind: "user"}.join(g)
+		in, blocked := t.join(g), g // whose blocks count: those of a new user are the group's
+		if t.arn != "" {
+			blocked = in
+		}
 		more := slices.Concat(allows(in), canRaise(may, g))
-		for _, lines := range unblock(may, in, g, allows) {
+		for _, lines := range unblock(may, in, blocked, allows) {
 			more = append(more, lines...)
 		}
 		if len(more) > 0 {

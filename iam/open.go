@@ -12,11 +12,11 @@ import (
 type ownState struct {
 	state
 	shown principal                     // for the evidence: see in
-	gives func(target string) []string  // see gives
+	gives func(target string) []string  // see gives; for a user that gives nothing by itself, see joins
 	acts  func() map[string][]principal // see actsAs
 	makes func() map[string][]principal // the same without raising: who may create a target
 	all   []principal                   // what it was on the way, and what it is
-	joins func() []string               // see joins
+	joins func() []string               // see joins, for a new user
 }
 
 // ownStates lists p and what it can become by removing its own blocks.
@@ -33,7 +33,18 @@ func (a *account) ownStates(p principal) []ownState {
 			acts:  sync.OnceValue(func() map[string][]principal { return a.actsAs(way, true) }),
 			makes: sync.OnceValue(func() map[string][]principal { return a.actsAs(way, false) })}
 		out[i] = now
-		out[i].joins = sync.OnceValue(func() []string { return a.joins(now) })
+		out[i].joins = sync.OnceValue(func() []string { return a.joins(now, principal{kind: "user"}) })
+		joined := map[string][]string{}
+		out[i].gives = func(target string) []string {
+			why := now.gives(target)
+			if t := a.principals[target]; len(why) == 0 && t.kind == "user" && target != p.arn {
+				if _, known := joined[target]; !known {
+					joined[target] = a.joins(now, t)
+				}
+				why = joined[target]
+			}
+			return why
+		}
 	}
 	return out
 }

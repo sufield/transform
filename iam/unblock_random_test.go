@@ -203,6 +203,15 @@ func randomWorld(r *rand.Rand) world {
 		if i == 0 || r.Float64() < .3 {
 			h.inline = append(h.inline, powers(5))
 		}
+		if i == 0 && r.Float64() < .2 { // u fills groups, and may have a Deny that makes them useless for itself
+			h.attached, h.boundary = nil, -1
+			h.inline = [][]clause{{{act: "iam:AddUserToGroup", res: "*"}, {act: one([]string{"iam:CreateAccessKey", "iam:CreateLoginProfile"}), res: "*"}}}
+			for _, act := range slices.Concat(plain, []string{"iam:CreateUser", "iam:PutGroupPolicy"}) {
+				if r.Float64() < .5 {
+					h.inline[0] = append(h.inline[0], clause{deny: strings.Contains(act, ":Get") || strings.HasPrefix(act, "sts:"), act: act, res: "*"})
+				}
+			}
+		}
 		if i == 0 && r.Float64() < .3 { // a group has a policy of u
 			w.groups[0].attached = slices.Clone(h.attached)
 		}
@@ -537,7 +546,7 @@ func (v *view) exceeds(old *view) bool {
 
 // stronger lists the targets that can come to give now more than its first state
 // has.
-func (w world) stronger(first, now *view) map[string]bool {
+func (w world) stronger(first, now *view, makes func(act, res string) bool) map[string]bool {
 	can := together(now.past)
 	move := func(_ *view, act, res string) bool { return can(act, res) }
 	out, edges := map[string]bool{}, map[string][]string{}
@@ -545,7 +554,7 @@ func (w world) stronger(first, now *view) map[string]bool {
 		if h.arn == first.arn {
 			continue
 		}
-		out[h.arn] = w.raised(h, nil, can)
+		out[h.arn] = w.raised(h, nil, can) || h.kind == "User" && w.inTeam(h, first, now, makes)
 		for _, v := range w.views(h, nil, nil, false, nil, false, move) {
 			out[h.arn] = out[h.arn] || v.exceeds(first)
 			for _, r := range w.holders {
@@ -705,27 +714,34 @@ func (w world) actors(now *view, raising bool) map[string][]*view {
 	}
 }
 
+// makes says what whoever now can act as may do together.
+func (w world) makes(now *view) func(act, res string) bool {
+	var all []*view
+	for _, views := range w.actors(now, false) {
+		all = append(all, views...)
+	}
+	return together(all)
+}
+
+// inTeam reports whether u may do more than first in a group that now puts it in.
+func (w world) inTeam(u holder, first, now *view, makes func(act, res string) bool) bool {
+	can := together(now.past)
+	for g, arn := range teams {
+		if !slices.Contains(u.groups, g) && can("iam:AddUserToGroup", arn) && (w.raised(w.groups[g], nil, can) || slices.ContainsFunc(w.views(u, []int{g}, nil, false, nil, false,
+			func(_ *view, act, res string) bool { return can(act, res) }), func(v *view) bool { return v.exceeds(first) })) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(fresh["Group"], func(arn string) bool { return can("iam:AddUserToGroup", arn) }) && w.newTeam(makes, can) >= 0
+}
+
 // aNew says for which paths something that doesn't exist yet can be a target of
 // now, and its names. does says what first could do on the way, all at the same time.
-func (w world) aNew(first, now *view, does func(res string, acts ...string) bool) map[string][]string {
+func (w world) aNew(first, now *view, makes func() func(act, res string) bool, does func(res string, acts ...string) bool) map[string][]string {
 	out := map[string][]string{}
 	can := together(now.past)
-	makes := sync.OnceValue(func() func(act, res string) bool {
-		var all []*view
-		for _, views := range w.actors(now, false) {
-			all = append(all, views...)
-		}
-		return together(all)
-	})
-	inTeam := sync.OnceValue(func() bool { // a new user there may do more than first
-		u := holder{arn: fresh["User"][0], kind: "User", boundary: -1}
-		for g, arn := range teams {
-			if can("iam:AddUserToGroup", arn) && (w.raised(w.groups[g], nil, can) || slices.ContainsFunc(w.views(u, []int{g}, nil, false, nil, false,
-				func(_ *view, act, res string) bool { return can(act, res) }), func(v *view) bool { return v.exceeds(first) })) {
-				return true
-			}
-		}
-		return w.newTeam(makes(), can) >= 0
+	inTeam := sync.OnceValue(func() bool {
+		return w.inTeam(holder{arn: fresh["User"][0], kind: "User", boundary: -1}, first, now, makes())
 	})
 	raised := func(h holder) bool { return w.raised(h, nil, can) }
 	for _, c := range []struct {
@@ -779,9 +795,12 @@ func (w world) open(h holder) map[string][]string {
 			})
 		}
 		known := func(field, arn string) bool { return slices.Contains(out[field], arn) } // in a state before
-		stronger := sync.OnceValue(func() map[string]bool { return w.stronger(states[0], now) })
+		makes := sync.OnceValue(func() func(act, res string) bool { return w.makes(now) })
+		stronger := sync.OnceValue(func() map[string]bool {
+			return w.stronger(states[0], now, func(act, res string) bool { return makes()(act, res) })
+		})
 		actors := sync.OnceValue(func() map[string][]*view { return w.actors(now, true) })
-		for field, names := range w.aNew(states[0], now, does) {
+		for field, names := range w.aNew(states[0], now, makes, does) {
 			out[field+" name"] = append(out[field+" name"], names...)
 			if !known(field, "new") {
 				add(field, "new", i)
@@ -947,6 +966,9 @@ func TestAgainstBruteForce(t *testing.T) {
 						}
 						mu.Lock()
 						for name, list := range want {
+							if strings.HasSuffix(name, " name") {
+								continue
+							}
 							count[name] += len(list)
 						}
 						mu.Unlock()
