@@ -82,6 +82,10 @@ func TestReaches(t *testing.T) {
 		{"key: writes logs", []string{can(key, u+"bob")}, []setup{bob(can(logs, "*"))}, map[string]string{"create_access_key": "limited"}},
 		{"key: reads one secret", []string{can(key, u+"bob")}, []setup{bob(can("secretsmanager:GetSecretValue", "arn:aws:secretsmanager:us-east-1:000000000000:secret:x"))}, map[string]string{"create_access_key": "sensitive"}},
 		{"key: reads by a pattern", []string{can(key, u+"bob")}, []setup{bob(can("dynamodb:*", "*"))}, map[string]string{"create_access_key": "sensitive"}},
+		{"key: shares a bucket", []string{can(key, u+"bob")}, []setup{bob(can("s3:PutBucketPolicy", "*"))}, map[string]string{"create_access_key": "sensitive"}},
+		{"key: opens a key", []string{can(key, u+"bob")}, []setup{bob(can("kms:CreateGrant", "*"))}, map[string]string{"create_access_key": "sensitive"}},
+		{"key: reads the code of a function", []string{can(key, u+"bob")}, []setup{bob(can("lambda:GetFunction", "*"))}, map[string]string{"create_access_key": "sensitive"}},
+		{"key: reads the settings of a function", []string{can(key, u+"bob")}, []setup{bob(can("lambda:GetFunctionConfiguration", "*"))}, map[string]string{"create_access_key": "limited"}},
 		{"key: is denied to read", []string{can(key, u+"bob")}, []setup{bob(can("s3:Get*", "*"), cannot("s3:*", "*"))}, nil},
 		{"key: is denied to read, and writes", []string{can(key, u+"bob")}, []setup{bob(can("s3:Get* "+logs, "*"), cannot("s3:*", "*"))}, map[string]string{"create_access_key": "limited"}},
 		{"key: is denied one object", []string{can(key, u+"bob")}, []setup{bob(can(objects, "*"), cannot("s3:*", "arn:aws:s3:::b/x"))}, map[string]string{"create_access_key": "sensitive"}},
@@ -176,10 +180,88 @@ func TestReachesWithTooManyStates(t *testing.T) {
 	}
 }
 
+// unknown is higher than sensitive, so stored_data says what is sure.
+func TestStoredData(t *testing.T) {
+	const r, u = acct + "role/", acct + "user/"
+	const code, objects, key = "lambda:UpdateFunctionCode", "s3:GetObject", "iam:CreateAccessKey"
+	mfa := `{"Bool":{"aws:MultiFactorAuthPresent":"true"}}`
+	inline := func(t *testing.T, db *sql.DB, kind, arn string, stmts ...string) {
+		exec(t, db, `UPDATE iam_`+kind+` SET inline_policies = json_array(json_object('PolicyName', 'p', 'PolicyDocument', ?)) WHERE arn = ?`, policyDoc("", stmts...), arn)
+	}
+	for _, c := range []struct {
+		name      string
+		mine, bob []string
+		x         []string // role x, which trusts bob
+		want      string   // of create_access_key
+		level     string
+	}{
+		{name: "reads", bob: []string{can(code, "*"), can(objects, "*")}, want: u + "bob may s3:GetObject", level: "unknown"},
+		{name: "reads one bucket", bob: []string{can(code, "*"), can(objects, "arn:aws:s3:::b/*")}, want: u + "bob may s3:GetObject", level: "unknown"},
+		{name: "opens", bob: []string{can(code, "*"), can("kms:PutKeyPolicy", "*")}, want: u + "bob may kms:PutKeyPolicy", level: "unknown"},
+		{name: "reads before opens", bob: []string{can(code, "*"), can("kms:PutKeyPolicy sqs:ReceiveMessage", "*")}, want: u + "bob may sqs:ReceiveMessage", level: "unknown"},
+		{name: "another one reads", bob: []string{can(code, "*")}, x: []string{can(objects, "*")}, want: r + "x may s3:GetObject", level: "unknown"},
+		{name: "a role of another account, and reads", bob: []string{can("sts:AssumeRole", "arn:aws:iam::111111111111:role/x"), can(objects, "*")}, want: u + "bob may s3:GetObject", level: "unknown"},
+		{name: "nobody reads", bob: []string{can(code, "*")}, level: "unknown"},
+		{name: "it is denied", bob: []string{can(code, "*"), can(objects, "*"), cannot("s3:*", "*")}, level: "unknown"},
+		{name: "the one bucket is denied", bob: []string{can(code, "*"), can(objects, "arn:aws:s3:::b/*"), cannot("s3:*", "arn:aws:s3:::b/*")}, level: "unknown"},
+		{name: "one object is denied", bob: []string{can(code, "*"), can(objects, "*"), cannot("s3:*", "arn:aws:s3:::b/x")}, want: u + "bob may s3:GetObject", level: "unknown"},
+		{name: "only with MFA", bob: []string{can(code, "*"), onlyIf(objects, "*", mfa)}, level: "unknown"},
+		{name: "a Deny without MFA", bob: []string{can(code, "*"), can(objects, "*"), strings.TrimSuffix(cannot("s3:*", "*"), "}") + `,"Condition":` + mfa + `}`}, level: "unknown"},
+		{name: "a key only with MFA", mine: []string{onlyIf(key, u+"bob", mfa)}, bob: []string{can(code, "*"), can(objects, "*")}, level: "unknown"},
+		{name: "resources of another service", bob: []string{can(code, "*"), can("*", "arn:aws:sns:*:*:*")}, want: u + "bob may sns:Subscribe", level: "unknown"},
+		{name: "a bucket and not its objects", bob: []string{can(code, "*"), can(objects, "arn:aws:s3:::b")}, level: "unknown"},
+		{name: "a function whose role may read", bob: []string{can(code, "*")}, level: "unknown"},
+		{name: "not unknown", bob: []string{can(objects, "*")}, level: "sensitive"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			db := newDB(t)
+			me := user(t, db, "u")
+			if c.mine == nil {
+				c.mine = []string{can(key, u+"bob")}
+			}
+			inline(t, db, "user", me, c.mine...)
+			inline(t, db, "user", user(t, db, "bob"), c.bob...)
+			serviceRole(t, db, "x", trustAWS(u+"bob"))
+			if c.x != nil {
+				inline(t, db, "role", r+"x", c.x...)
+			}
+			fn := serviceRole(t, db, "fn", trusts(`"lambda.amazonaws.com"`))
+			inline(t, db, "role", fn, can("dynamodb:GetItem", "*"))
+			f := escalation(t, run(t, db), me)["create_access_key"]
+			if got, _ := f["stored_data"].(string); got != c.want || f["reaches"] != c.level {
+				t.Errorf("%v, stored_data %q, want %q", f["reaches"], got, c.want)
+			}
+		})
+	}
+}
+
+// Above the bound the path is unknown, and what is sure is still said.
+func TestStoredDataAboveTheBound(t *testing.T) {
+	db := newDB(t)
+	me := user(t, db, "u", managed(t, db, "u", policyDoc("", can("iam:CreateAccessKey", "*"))))
+	user(t, db, "bob", managed(t, db, "bob", policyDoc("", can("s3:GetObject iam:DetachUserPolicy", "*"))))
+	for i := range 6 {
+		user(t, db, fmt.Sprint("x", i), managed(t, db, fmt.Sprint("x", i), policyDoc("", can("iam:CreateAccessKey", "*"), cannot("sqs:*", "*"))))
+	}
+	seen := false
+	for steps := 200; steps < 200_000 && !seen; steps += steps / 10 {
+		f := escalation(t, transformed(t, db, steps), me)["create_access_key"]
+		data, has := f["stored_data"].(string)
+		if has && (f["reaches"] != "unknown" || !strings.HasSuffix(data, " may s3:GetObject")) {
+			t.Fatalf("with %d steps: %v, %q", steps, f["reaches"], data)
+		}
+		seen = has
+	}
+	if !seen {
+		t.Error("no number of steps leaves the path unknown and finds who reads")
+	}
+}
+
 func TestSensitiveActions(t *testing.T) {
 	var list struct {
 		Chosen  string
 		Actions map[string]string
+		Opens   map[string]string
 		Out     map[string]string `json:"left_out"`
 	}
 	if err := json.Unmarshal(sensitiveJSON, &list); err != nil {
@@ -189,12 +271,24 @@ func TestSensitiveActions(t *testing.T) {
 		t.Error("it has to say how the actions were chosen, and which are left out")
 	}
 	form := regexp.MustCompile(`^[a-z0-9-]+:[A-Za-z]+$`)
-	for action, reads := range list.Actions {
+	both := maps.Clone(list.Actions)
+	maps.Copy(both, list.Opens)
+	for action := range list.Opens {
+		if list.Actions[action] != "" {
+			t.Errorf("%s both reads and opens", action)
+		}
+	}
+	for action, reads := range both {
 		if !form.MatchString(action) || reads == "" {
 			t.Errorf("%q: %q", action, reads)
 		}
 	}
-	for _, action := range []string{"secretsmanager:GetSecretValue", "ssm:GetParameter", "kms:Decrypt", "s3:GetObject", "dynamodb:GetItem"} {
+	for _, action := range []string{"s3:PutBucketPolicy", "kms:PutKeyPolicy", "kms:CreateGrant", "secretsmanager:PutResourcePolicy"} {
+		if list.Opens[action] == "" {
+			t.Errorf("%s isn't there", action)
+		}
+	}
+	for _, action := range []string{"lambda:GetFunction", "secretsmanager:GetSecretValue", "ssm:GetParameter", "kms:Decrypt", "s3:GetObject", "dynamodb:GetItem"} {
 		if list.Actions[action] == "" {
 			t.Errorf("%s isn't there", action)
 		}

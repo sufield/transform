@@ -1,6 +1,7 @@
 package iam
 
 import (
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"maps"
@@ -25,13 +26,19 @@ func (l level) String() string { return [...]string{"limited", "sensitive", "unk
 //go:embed sensitive.json
 var sensitiveJSON []byte
 
-// sensitiveActions are the actions of sensitive.json, sorted.
-var sensitiveActions = sync.OnceValue(func() []string {
-	var list struct{ Actions map[string]string }
+// sensitiveList is sensitive.json.
+type sensitiveList struct {
+	Actions, Opens map[string]string
+	On             map[string][]string
+	all            []string // those that read and then those that open, sorted
+}
+
+var sensitiveActions = sync.OnceValue(func() (list sensitiveList) {
 	if err := json.Unmarshal(sensitiveJSON, &list); err != nil {
 		panic(err) // it is embedded, and a test reads it
 	}
-	return slices.Sorted(maps.Keys(list.Actions))
+	list.all = slices.Concat(slices.Sorted(maps.Keys(list.Actions)), slices.Sorted(maps.Keys(list.Opens)))
+	return list
 })
 
 // end is someone that a path leads to: a user or role as the path leaves it, with
@@ -165,6 +172,7 @@ func onlyDeny(p principal) principal {
 type outcome struct {
 	level
 	changes bool
+	data    string // only by surely: who may read or open stored data, and by which action
 }
 
 // follow says the most that can be reached through a path along any chain, once
@@ -185,7 +193,7 @@ func (a *account) follow(own []ownState, target string, path Path, targets []str
 				a.lead(&to, s, target, path, t)
 			}
 			if to.admin {
-				out = outcome{admin, true}
+				out = outcome{level: admin, changes: true}
 				return
 			}
 			if to.unknown {
@@ -194,18 +202,30 @@ func (a *account) follow(own []ownState, target string, path Path, targets []str
 			if len(to.list) == 0 {
 				continue
 			}
+			if a.now.strict { // before the search, which may reach the bound
+				for _, e := range to.list {
+					out.data = cmp.Or(out.data, a.data(e.is))
+				}
+				if out.data != "" {
+					return
+				}
+			}
 			c := a.spread(to.list, nil, true, true)
-			out.changes = out.changes || c.changes
-			out.level = max(out.level, a.levelOf(c))
+			by := a.levelOf(c)
+			out.changes, out.level, out.data = out.changes || c.changes, max(out.level, by.level), cmp.Or(out.data, by.data)
 			if out.level == admin {
 				return
 			}
 			if target == "group" && s.kind != "user" {
 				continue // it adds others, and can't act as them
 			}
-			if alone := s.alone(); alone < admin {
-				if with := a.levelOf(a.spread(to.list, s.all, true, true)); with > alone {
-					out.level = max(out.level, with)
+			if alone := s.alone(); alone.level < admin {
+				with := a.levelOf(a.spread(to.list, s.all, true, true))
+				if with.level > alone.level {
+					out.level = max(out.level, with.level)
+				}
+				if alone.data == "" {
+					out.data = cmp.Or(out.data, with.data)
 				}
 			}
 		}
@@ -217,25 +237,31 @@ func (a *account) follow(own []ownState, target string, path Path, targets []str
 }
 
 // levelOf is the most that one of a cast has.
-func (a *account) levelOf(c cast) level {
-	switch {
-	case c.admin:
-		return admin
-	case c.unsure:
-		return unknown
-	}
-	for _, all := range c.as {
-		if slices.ContainsFunc(all, func(q principal) bool { return a.reads(q) }) {
-			return sensitive
+func (a *account) levelOf(c cast) (out outcome) {
+	if a.now.strict {
+		for _, arn := range slices.Sorted(maps.Keys(c.as)) {
+			out.data = cmp.Or(out.data, a.data(c.as[arn]))
 		}
 	}
-	return limited
+	switch {
+	case c.admin:
+		out.level = admin
+	case c.unsure:
+		out.level = unknown
+	default:
+		for _, all := range c.as {
+			if slices.ContainsFunc(all, func(q principal) bool { return a.reads(q) }) {
+				out.level = sensitive
+			}
+		}
+	}
+	return out
 }
 
 // reads reports whether q may do one of sensitiveActions on anything.
 func (a *account) reads(q principal) bool {
 	a.now.spend(weigh(q))
-	return slices.ContainsFunc(sensitiveActions(), func(action string) bool {
+	return slices.ContainsFunc(sensitiveActions().all, func(action string) bool {
 		return names(q, action) && anywhere(q, []string{action}, a.now) != nil
 	})
 }
@@ -270,7 +296,117 @@ func (a *account) together(own []ownState, reaches map[string]outcome) {
 	})
 	for field, to := range reaches {
 		if full && to.changes {
-			reaches[field] = outcome{admin, true}
+			reaches[field] = outcome{level: admin, changes: true}
 		}
 	}
+}
+
+// surely returns the account for a search in which only what is sure counts: a
+// Condition or variable that can't be decided allows nothing. It has the same meter.
+func (a *account) surely() *sureAccount {
+	b := *a
+	b.now.strict = true
+	b.assumes, b.blocked, b.taken = map[string][]string{}, map[string][]roleRow{}, map[string]took{}
+	return &sureAccount{account: &b, own: map[string][]ownState{}, reads: map[string]string{}}
+}
+
+type sureAccount struct {
+	*account
+	own   map[string][]ownState // of the last principal
+	reads map[string]string     // data of users and roles as captured
+}
+
+// maxSure limits how many targets atOnce tries.
+const maxSure = 20
+
+// atOnce is storedData for the targets as captured, without a search: it doesn't
+// count steps, so it still works above the bound.
+func (a *sureAccount) atOnce(p principal, target string, path Path, targets []string) string {
+	if !path.Compare || target == "group" {
+		return "" // the target gets something first
+	}
+	quick := *a.account
+	quick.now.meter = nil
+	var some []string
+	for _, t := range targets {
+		if _, known := a.reads[t]; !known {
+			a.reads[t] = quick.data([]principal{a.principals[t]})
+		}
+		if a.reads[t] != "" && len(some) < maxSure {
+			some = append(some, t)
+		}
+	}
+	if len(some) == 0 {
+		return ""
+	}
+	var sure []Grant
+	if target == "trusting_role" {
+		quick.roleTrust = slices.DeleteFunc(slices.Clone(a.roleTrust), func(r roleRow) bool { return !slices.Contains(some, r.arn) })
+		sure = assumeRole(p, &quick)
+	} else {
+		sure = evaluate(p, path.Actions, some, nil, "", path.SameTarget, quick.now)
+	}
+	if ts := targetSet(sure); len(ts) > 0 {
+		return a.reads[ts[0]]
+	}
+	return ""
+}
+
+// storedData says who may surely read or open stored data through a path of p, and
+// by which action; "" if nobody, or if the search doesn't tell. targets are those
+// that the path has.
+func (a *sureAccount) storedData(p principal, target string, path Path, targets []string) string {
+	if data := a.atOnce(p, target, path, targets); data != "" {
+		return data
+	}
+	own, known := a.own[p.arn]
+	if !known {
+		if !a.within(func() { own = a.ownStates(p, true) }) {
+			own = a.ownStates(p, false)
+		}
+		clear(a.own)
+		a.own[p.arn] = own
+	}
+	_, _, to := a.open(p, own, true, target, path)
+	return to.data
+}
+
+// data says by which action one of these, all states of one principal, may read or
+// open stored data on a resource that the action has and that nothing blocks.
+func (a *account) data(all []principal) string {
+	list := sensitiveActions()
+	for _, action := range list.all {
+		for _, q := range all {
+			if !names(q, action) {
+				continue
+			}
+			var on []string
+			for _, format := range list.On[action] {
+				if format == "*" { // the action has no resources, so only "*" allows it
+					on = append(on, probe(format))
+					continue
+				}
+				format = partition(q.arn) + strings.ReplaceAll(format, "{account}", a.id)
+				on = append(on, probe(format))
+				for _, s := range about(q, []string{action}) {
+					for _, pat := range s.Resource {
+						for _, in := range []string{pat, strings.ReplaceAll(pat, "*", "*/*")} { // arn:aws:s3:::b* has objects too
+							if r := probe(in); glob(format, r) {
+								on = append(on, r)
+							}
+						}
+					}
+				}
+			}
+			if evaluate(q, []string{action}, on, nil, "", false, a.now) != nil {
+				return q.arn + " may " + action
+			}
+		}
+	}
+	return ""
+}
+
+// probe is a resource that pattern matches, and otherwise only what covers all of it.
+func probe(pattern string) string {
+	return strings.NewReplacer("*", "\x00any", "?", "\x00").Replace(pattern)
 }

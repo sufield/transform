@@ -218,7 +218,9 @@ func (a *account) become(t principal, joins []principal, add, remove permits) []
 		if t.kind != "user" || slices.Contains(t.groups, g.arn) {
 			continue
 		}
-		if len(from) >= maxJoins {
+		if len(from) >= maxJoins && a.now.strict {
+			break
+		} else if len(from) >= maxJoins {
 			from = append(from, withPolicy(t, everything))
 			break
 		}

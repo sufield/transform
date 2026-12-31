@@ -14,7 +14,7 @@ type ownState struct {
 	gives func(target string) []string // see gives; for a user that gives nothing by itself, see joins
 	acts  func() cast                  // see actsAs
 	makes func() cast                  // the same without raising: who may create a target
-	alone func() level                 // how far its own permissions lead without a path
+	alone func() outcome               // where its own permissions lead without a path
 	teams func() []principal           // see teams
 	all   []principal                  // what it was on the way, and what it is
 	joins func() []string              // see joins, for a new user
@@ -36,9 +36,9 @@ func (a *account) ownStates(p principal, removing bool) []ownState {
 		now := ownState{state: s, shown: p.in(s.at, true), gives: gives(way, a), all: way,
 			acts:  sync.OnceValue(func() cast { return a.actsAs(way, true) }),
 			makes: sync.OnceValue(func() cast { return a.actsAs(way, false) }),
-			alone: sync.OnceValue(func() level {
+			alone: sync.OnceValue(func() outcome {
 				if slices.ContainsFunc(way, func(q principal) bool { return isAdmin(q, a.now) }) {
-					return admin
+					return outcome{level: admin}
 				}
 				return a.levelOf(a.spread(nil, way, true, true))
 			})}
@@ -129,7 +129,7 @@ func (a *account) open(p principal, own []ownState, whole bool, target string, p
 		grants = settle(grants, a.unsettled(p, known, target, path))
 	}
 	if len(grants) > 0 {
-		if to = (outcome{admin, true}); !sure {
+		if to = (outcome{level: admin, changes: true}); !sure {
 			to = a.follow(own, target, path, ends, news)
 		}
 		if !done {

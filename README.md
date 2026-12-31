@@ -195,12 +195,16 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
   |---|---|
   | `admin` | full access: `Action: "*"` on `Resource: "*"`, without a `Deny`, a boundary or a `Condition` |
   | `unknown` | something that the snapshot doesn't have |
-  | `sensitive` | someone who may read secrets or data: one of the actions in `iam/sensitive.json`, on any resource |
+  | `sensitive` | someone who may read stored data, such as secrets, or open it to themselves or others, such as by `s3:PutBucketPolicy` or `kms:CreateGrant`: one of the actions in `iam/sensitive.json`, on any resource |
   | `limited` | anything else, such as writing logs |
 
   - The highest one counts, in the order of the table, for all targets of the path and for all
     paths that share a field. So `unknown` hides `sensitive`: the part that isn't known may
-    be more.
+    be more. If someone on the path surely reads or opens stored data, `stored_data` beside it
+    says who and by which action, such as `arn:aws:iam::111122223333:role/x may s3:GetObject`.
+    It is one example. Surely means that no `Condition` which the snapshot can't decide is in
+    the way and that the `Allow` has a resource of the right type that isn't denied. Above the
+    search limit only the targets themselves are looked at, so it can be absent.
   - It follows each chain to the end: roles that the target can assume, pass or change, keys
     that it can make, policies that it can attach, and what it can create. Passing an admin
     role is `admin`, and so is a target that can create a role and give it a policy.
@@ -210,16 +214,14 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
     change others is `admin`.
   - What the principal may read itself, or reach by another path, doesn't count.
   - A path that adds a policy to its target gives it everything that its `Deny` and boundary
-    leave, also if a `Condition` on `iam:PolicyARN` may allow only some policies. For
-    `put_user_policy` that holds for each user that it can change, although the principal
-    may have no way to act as that user.
+    leave, also if a `Condition` on `iam:PolicyARN` may allow only some policies.
   - `unknown` are: the paths that use existing resources of other services, such as the
     role of a function (`lambda:UpdateFunctionCode`) or of an instance; a target that may use
     such a path; one that may assume a role of another account, also through
     `Resource: "*"`; one that may pass a role to a service that no path uses; and a path that
     was not worked out fully, unless one of its targets is surely an admin.
-  - `iam/sensitive.json` says how its actions were chosen, what each reads and which are left
-    out.
+  - `iam/sensitive.json` says how its actions were chosen, what each reads or opens and which
+    are left out, with the reason.
   - **It is about IAM policies only.** A resource policy, such as one on a bucket, a key or a
     secret, can let the target read more, and transform doesn't see it. So `limited` can be
     too low.
@@ -263,6 +265,15 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
     in, that user counts as able to do everything that its blocks allow. If 5000
     beginnings of a name don't tell whether one fits all patterns, the path counts as
     open, and `latent` has an ARN that ends in `*`.
+  - `reaches` can be too high for `put_user_policy` on another user: it counts as if the
+    principal could act as that user, although it may have no way to.
+  - `reaches` can be too low for who may read how a function is set up
+    (`lambda:GetFunctionConfiguration`): its environment variables can contain secrets, but
+    that isn't `sensitive`, because each role that monitors an account may do it.
+    `lambda:GetFunction` is, because it returns the source code.
+  - A role that can add users to a group is compared with what it has as captured. If it can
+    also switch its own policy to a version that allows as much as the group does,
+    `add_user_to_group` is still open, which is too much.
   - What the principal could make or change besides: rename a user or group
     (`iam:UpdateUser`, `iam:UpdateGroup`) so that other `Resource` patterns fit it, create a
     policy, an instance profile or an identity provider, or give a function another role.

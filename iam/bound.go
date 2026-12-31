@@ -20,11 +20,13 @@ const notWorkedOut = "not worked out fully, so it counts as open: it takes too m
 type clock struct {
 	time.Time
 	*meter
+	strict bool // what can't be decided counts as not allowed, instead of allowed: see surely
 }
 
 type meter struct {
-	left int
-	keep int // for the searches after this one
+	left            int
+	keep            int // for the searches after this one
+	searches, share int // see within: how many are left, and the steps that each has at least
 }
 
 // reachedBound ends a search: see within.
@@ -43,8 +45,8 @@ func (c clock) spend(steps int) {
 // steps are for whoever needs them first. The other half is shared equally, so
 // that one principal can't take all.
 func (a *account) within(search func()) (done bool) {
-	a.searches--
-	a.now.keep = a.searches * a.share
+	a.now.searches--
+	a.now.keep = a.now.searches * a.now.share
 	defer func() {
 		if r := recover(); r != nil {
 			if _, ok := r.(reachedBound); !ok {
@@ -141,6 +143,5 @@ func weigh(who ...principal) (steps int) {
 // bound sets the number of steps for a number of searches; 0 is maxSteps.
 func (a *account) bound(steps, searches int) {
 	steps = cmp.Or(steps, maxSteps)
-	a.now.meter = &meter{left: steps}
-	a.searches, a.share = searches, steps/2/max(searches, 1)
+	a.now.meter = &meter{left: steps, searches: searches, share: steps / 2 / max(searches, 1)}
 }

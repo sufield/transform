@@ -102,7 +102,6 @@ type account struct {
 	admins               map[string]bool      // see isAdmin
 	paths                []Path               // the embedded catalog
 	trustNames           map[string][]roleRow // who -> the roles whose trust policy names them
-	searches, share      int                  // see within: how many are left, and the steps that each has at least
 }
 
 // resolvers say which existing resources the path's first action must reach.
@@ -215,20 +214,21 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 	for _, p := range principals {
 		acct.admins[p.arn] = isAdmin(p, acct.now)
 	}
-	fields := 2 // its own states, and together
+	fields := 3 // its own states, also for surely, and together
 	for _, path := range paths {
-		fields += 2 // where it is open, and what it reaches
+		fields += 4 // where it is open, and what it reaches, also for surely
 		if path.Also != nil && path.Also.Field != "" {
-			fields += 2
+			fields += 4
 		}
 	}
 	left := (len(acct.users) + len(acct.roles)) * fields
 	acct.bound(opt.steps, left)
+	surely := acct.surely()
 	for _, p := range principals {
 		if p.kind == "group" {
 			continue // a target, never an asset
 		}
-		acct.searches = left
+		acct.now.searches = left
 		left -= fields
 		esc := map[string]any{}
 		admin := acct.admins[p.arn]
@@ -236,7 +236,8 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 		for _, pol := range p.policies {
 			snap.documents[pol.Source] = pol.Doc.Text
 		}
-		reaches := map[string]outcome{} // by field
+		reaches := map[string]outcome{}        // by field
+		opened := map[string][]func() string{} // by field: see surely
 		var own []ownState
 		whole := true // own has all of them
 		if !admin {   // already admin: nothing to escalate to, every path is closed
@@ -255,6 +256,7 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 			var to outcome
 			if !admin {
 				grants, delta, to = acct.open(p, own, whole, target, path)
+				opened[field] = append(opened[field], func() string { return surely.storedData(p, target, path, targetSet(grants)) })
 			}
 			f := map[string]any{"present": len(grants) > 0}
 			if before := snap.evidence[p.arn][field]; len(before) > 0 {
@@ -268,7 +270,7 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 			if len(grants) > 0 {
 				f["granted_by"] = grants
 				old := reaches[field]
-				reaches[field] = outcome{max(old.level, to.level), old.changes || to.changes}
+				reaches[field] = outcome{level: max(old.level, to.level), changes: old.changes || to.changes}
 				before, _ := f["permission_delta"].([]string)
 				if delta = union(before, delta); len(delta) > 0 {
 					f["permission_delta"] = delta
@@ -299,8 +301,19 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 			}
 		}
 		acct.together(own, reaches)
-		for field, to := range reaches {
-			esc[field].(map[string]any)["reaches"] = to.level.String()
+		for _, field := range slices.Sorted(maps.Keys(reaches)) { // sorted: the steps that are left decide
+			to := reaches[field]
+			f := esc[field].(map[string]any)
+			f["reaches"] = to.level.String()
+			if to.level != unknown {
+				continue
+			}
+			for _, data := range opened[field] {
+				if sure := data(); sure != "" {
+					f["stored_data"] = sure
+					break
+				}
+			}
 		}
 		snap.assets = append(snap.assets, transform.Asset{
 			ID: p.arn, Type: "aws_iam_" + p.kind, Vendor: "aws",
@@ -392,13 +405,13 @@ func assumeRole(p principal, a *account) []Grant {
 				continue
 			}
 			ok, undecided := applies(st, a.now)
-			if !ok {
+			if !ok || a.now.strict && len(undecided) > 0 && st.Effect == effectAllow {
 				continue
 			}
 			for _, who := range st.Principal.AWS {
 				self := who == p.arn
 				account := who == root || who == a.id || who == "*"
-				if st.Effect == effectDeny && (self || account) && len(undecided) == 0 {
+				if st.Effect == effectDeny && (self || account) && (len(undecided) == 0 || a.now.strict) {
 					deny = true
 				}
 				if st.Effect != effectAllow {
@@ -432,7 +445,7 @@ func assumeRole(p principal, a *account) []Grant {
 				if !ok {
 					continue
 				}
-				if ok, und := applies(st, a.now); ok {
+				if ok, und := applies(st, a.now); ok && !(a.now.strict && len(und)+len(variables) > 0) {
 					identity = append(identity, Grant{Policy: pol.Source, Statement: policydoc.StatementID(st, i), StatementIndex: i, Match: match, Action: action, Targets: []string{role}, UndecidedConditions: slices.Concat(und, variables, denyUndecided), reach: true})
 				}
 			}
@@ -578,6 +591,9 @@ func evaluate(p principal, actions []string, candidates []string, latent func(st
 						continue
 					}
 					undecided = append(undecided, variables...)
+				}
+				if now.strict && len(undecided) > 0 {
+					continue
 				}
 				slices.Sort(undecided)
 				grant.UndecidedConditions = slices.Compact(undecided)

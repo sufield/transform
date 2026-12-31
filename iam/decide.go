@@ -96,7 +96,7 @@ func denied(p principal, action, resource string, now clock) (bool, []string) {
 				continue
 			}
 			und = append(und, variables...)
-			if len(und) == 0 {
+			if len(und) == 0 || now.strict {
 				return true, nil
 			}
 			for _, k := range und {
@@ -122,10 +122,11 @@ func boundaryAllows(p principal, action, resource string, now clock) bool {
 		if _, ok := s.Allows(action); !ok {
 			continue
 		}
-		if ok, _ := reach(s, p, resource); !ok {
+		ok, variables := reach(s, p, resource)
+		if !ok || now.strict && len(variables) > 0 {
 			continue
 		}
-		if ok, _ := applies(s, now); ok {
+		if ok, undecided := applies(s, now); ok && (len(undecided) == 0 || !now.strict) {
 			return true
 		}
 	}

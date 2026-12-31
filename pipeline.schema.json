@@ -519,13 +519,18 @@
           }
         },
         "reaches": {
-          "description": "The most that the principal can reach through the path, along any chain, by IAM policies only. admin: full access. unknown: the snapshot can't tell, such as the role of a function, or the search was not worked out fully. sensitive: reads secrets or data. limited: anything else. The highest one that applies, in this order. It is not a severity.",
+          "description": "The most that the principal can reach through the path, along any chain, by IAM policies only. admin: full access. unknown: the snapshot can't tell, such as the role of a function, or the search was not worked out fully. sensitive: reads stored data, such as secrets, or opens it to someone. limited: anything else. The highest one that applies, in this order. It is not a severity.",
           "enum": [
             "admin",
             "unknown",
             "sensitive",
             "limited"
           ]
+        },
+        "stored_data": {
+          "description": "Only beside reaches: unknown. Who can surely read stored data through the path, or open it to someone, and by which action: one example. It is absent if nobody surely can, also if a Condition that the snapshot can't decide is in the way.",
+          "type": "string",
+          "minLength": 1
         },
         "has_policy_arn_condition": {
           "type": "boolean"
@@ -554,7 +559,8 @@
       "else": {
         "properties": {
           "permission_delta": false,
-          "reaches": false
+          "reaches": false,
+          "stored_data": false
         },
         "not": {
           "required": [

@@ -843,12 +843,26 @@ func (w world) admins(now *view, targets map[string][]string) (out map[string]bo
 		})
 	})
 	makes := sync.OnceValue(func() func(act, res string) bool { return w.makes(now) })
+	readers := func(as map[string][]*view) (out []string) {
+		for arn, views := range as {
+			if slices.ContainsFunc(views, func(v *view) bool { return v.may("s3:GetObject", "arn:other") }) {
+				out = append(out, arn)
+			}
+		}
+		return out
+	}
+	read := func(field string, sure, others []string) { // who reads, and who does with the help of h
+		targets["reads "+field] = append(targets["reads "+field], sure...)
+		targets["may read "+field] = slices.Concat(targets["may read "+field], sure, others)
+	}
+	who := map[string][2][]string{}
 	same := map[string]bool{} // paths to the same targets that do the same
 	for _, field := range slices.Concat(slices.Collect(maps.Keys(fields)), slices.Collect(maps.Keys(longer))) {
 		list := targets[field]
 		key := fmt.Sprint(slices.Contains(giving, field), field == "add_user_to_group", field == "passrole_createfunction", slices.Sorted(slices.Values(list)), slices.Sorted(slices.Values(targets[field+" name"])))
 		if yes, known := same[key]; known {
 			out[field] = yes
+			read(field, who[key][0], who[key][1])
 			continue
 		}
 		start := map[string][]*view{}
@@ -883,11 +897,15 @@ func (w world) admins(now *view, targets map[string][]string) (out map[string]bo
 		if len(start) == 0 || out[field] {
 			continue
 		}
-		_, out[field] = w.spread(start, nil, nil, true, true)
+		as, full := w.spread(start, nil, nil, true, true)
+		out[field] = full
+		sure, others := readers(as), []string(nil)
 		if !out[field] && !alone() && (now.kind == "User" || field != "add_user_to_group") { // a role adds others, and can't act as them
-			_, out[field] = w.spread(start, nil, now.past, true, true)
+			as, out[field] = w.spread(start, nil, now.past, true, true)
+			others = readers(as)
 		}
-		same[key] = out[field]
+		same[key], who[key] = out[field], [2][]string{sure, others}
+		read(field, sure, others)
 	}
 	_, any = w.spread(map[string][]*view{now.arn: now.past}, now, nil, true, true)
 	return out, any
@@ -1233,6 +1251,22 @@ func TestAgainstBruteForce(t *testing.T) {
 								t.Fatalf("seed %d: %s %s reaches %s with too few steps (unsettled: %t), brute force has an admin for %q, any: %q\n%s", seed, h.arn, field, to, cut, want["admin"], want["any admin"], w)
 							}
 						}
+						for field, f := range escalation(t, s, h.arn) {
+							data, _ := f["stored_data"].(string)
+							arn, _, _ := strings.Cut(data, " may ")
+							known := slices.ContainsFunc(w.holders, func(o holder) bool { return o.arn == arn })
+							if f["reaches"] != "unknown" || !slices.Contains(checked, field) || field == "add_user_to_group" {
+								continue
+							}
+							if known && !slices.Contains(want["may read "+field], arn) || data == "" && want["reads "+field] != nil {
+								t.Fatalf("seed %d: %s %s: stored_data %q, brute force has %q\n%s", seed, h.arn, field, data, want["reads "+field], w)
+							}
+							if data != "" {
+								mu.Lock()
+								count["stored data"]++
+								mu.Unlock()
+							}
+						}
 						says := reachesOf(t, s, h.arn)
 						full := slices.Contains(slices.Collect(maps.Values(says)), "admin")
 						if want["any admin"] != nil && !full {
@@ -1266,6 +1300,9 @@ func TestAgainstBruteForce(t *testing.T) {
 		t.Errorf("the ends of %d users and roles were not checked", n)
 	}
 	t.Logf("open targets: %v", count)
+	if n := count["stored data"]; !t.Failed() && n < worlds/40 {
+		t.Errorf("stored data: only %d paths", n)
+	}
 	for _, name := range append(checked, "removal", "new", "unsettled", "admin") {
 		if !t.Failed() && count[name] < worlds/20 {
 			t.Errorf("%s: only %d targets", name, count[name])
