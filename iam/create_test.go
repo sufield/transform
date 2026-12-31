@@ -348,3 +348,56 @@ func TestRoleMakesItselfAnew(t *testing.T) {
 		t.Errorf("open: %q", got)
 	}
 }
+
+// Who can already act as a role can make it anew as an admin too, and an admin can use
+// each role. Release 15 forgot that, so put_role_policy was missing here; its
+// other open paths were there.
+func TestRoleMadeAnewByWhoCanAssumeIt(t *testing.T) {
+	const r, u = acct + "role/", acct + "user/"
+	const anew = "iam:DeleteRole iam:DeleteRolePolicy iam:CreateRole iam:AttachRolePolicy"
+	for name, c := range map[string]struct {
+		mine, bob []string
+		who       string // whom role x trusts
+	}{
+		"itself":         {[]string{can(anew, r+"x"), can("iam:PutRolePolicy", r+"t")}, nil, "u"},
+		"another person": {[]string{can("iam:CreateAccessKey", u+"bob"), can("iam:PutRolePolicy", r+"t")}, []string{can(anew, r+"x")}, "bob"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := newDB(t)
+			inline := func(kind, arn string, stmts ...string) {
+				exec(t, db, `UPDATE iam_`+kind+` SET inline_policies = json_array(json_object('PolicyName', 'p', 'PolicyDocument', ?)) WHERE arn = ?`, policyDoc("", stmts...), arn)
+			}
+			me := user(t, db, "u")
+			inline("user", me, c.mine...)
+			if bob := user(t, db, "bob"); c.bob != nil {
+				inline("user", bob, c.bob...)
+			}
+			x, last := serviceRole(t, db, "x", trustAWS(u+c.who)), serviceRole(t, db, "t", trustAWS(u+"gone"))
+			for _, arn := range []string{x, last} {
+				inline("role", arn, can("logs:PutLogEvents", "*"))
+			}
+			setBoundary(t, db, "iam_role", x, managed(t, db, "limit", policyDoc("", can("logs:PutLogEvents", "*")))) // the x that is there can't become an admin
+			if got := targets(t, run(t, db), me, "put_role_policy"); !slices.Equal(got, []string{last}) {
+				t.Errorf("put_role_policy: %q", got)
+			}
+		})
+	}
+}
+
+// It records what we report today, which is too much. Role r can switch its own
+// policy to a version that allows s3:PutObject. A group allows that too, so a user
+// that r puts there gets nothing that r can't have by itself. But a role is
+// compared with what it has as captured, not with what it has by then, as a
+// user who joins is. The brute force does that too, and says that the path is
+// closed: seed 964 of rand.NewPCG(seed, 8), about 1 in 8,000 accounts.
+func TestRoleAddsToGroupWithWhatItCanGiveItself(t *testing.T) {
+	db := newDB(t)
+	own := managed(t, db, "own", policyDoc("", can("s3:GetObject", "*"), cannot("iam:AddUserToGroup", "*")))
+	addVersion(t, db, own, "v1", true, policyDoc("", can("s3:GetObject", "*"), cannot("iam:AddUserToGroup", "*")))
+	addVersion(t, db, own, "v2", false, policyDoc("", can("s3:GetObject s3:PutObject", "*")))
+	r := role(t, db, "r", own, managed(t, db, "change", policyDoc("", can("iam:AddUserToGroup iam:SetDefaultPolicyVersion", "*"))))
+	g := group(t, db, "g", managed(t, db, "put", policyDoc("", can("s3:PutObject", "*"))))
+	if got := targets(t, run(t, db), r, "add_user_to_group"); !slices.Equal(got, []string{g}) {
+		t.Errorf("add_user_to_group: %q", got)
+	}
+}
