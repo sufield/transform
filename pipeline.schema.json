@@ -518,6 +518,15 @@
             "minLength": 1
           }
         },
+        "reaches": {
+          "description": "The most that the principal can reach through the path, along any chain, by IAM policies only. admin: full access. unknown: the snapshot can't tell, such as the role of a function, or the search was not worked out fully. sensitive: reads secrets or data. limited: anything else. The highest one that applies, in this order. It is not a severity.",
+          "enum": [
+            "admin",
+            "unknown",
+            "sensitive",
+            "limited"
+          ]
+        },
         "has_policy_arn_condition": {
           "type": "boolean"
         },
@@ -538,12 +547,14 @@
       },
       "then": {
         "required": [
-          "granted_by"
+          "granted_by",
+          "reaches"
         ]
       },
       "else": {
         "properties": {
-          "permission_delta": false
+          "permission_delta": false,
+          "reaches": false
         },
         "not": {
           "required": [

@@ -341,7 +341,7 @@ func (a *account) unmaking(role string) []string {
 // access than the principal has. Whoever the principal can act as may create it,
 // but nobody whom it has to give that permission first: the path that does so is
 // open. The rest is as for a target that exists.
-func (a *account) openNew(s ownState, own []ownState, way []int, path Path) (grants []Grant, delta []string) {
+func (a *account) openNew(s ownState, own []ownState, way []int, path Path) (news []made, grants []Grant, delta []string) {
 	kind := strings.ToLower(strings.TrimPrefix(path.Create, "iam:Create"))
 	bound := path.Actions[:1] // the actions on the new target itself
 	if path.SameTarget {
@@ -372,6 +372,7 @@ func (a *account) openNew(s ownState, own []ownState, way []int, path Path) (gra
 		if found.arn == "" {
 			continue
 		}
+		raised := !path.Compare || more == nil || strings.HasSuffix(found.arn, "*") // who can't tell takes the higher one
 		undecided, instead := found.undecided, ""
 		if a.inUse[nameKey(found.arn)] != "" {
 			instead = "which takes the place of the one that exists"
@@ -390,11 +391,12 @@ func (a *account) openNew(s ownState, own []ownState, way []int, path Path) (gra
 			g[i].UndecidedConditions = union(g[i].UndecidedConditions, undecided)
 		}
 		if g != nil {
+			news = append(news, made{arn: found.arn, kind: kind, raised: raised})
 			grants = mergeGrants(grants, g)
 			delta = slices.Concat(delta, found.how, more)
 		}
 	}
-	return grants, delta
+	return news, grants, delta
 }
 
 // reachNew returns the grants of the path in one state on a new ARN.
@@ -426,6 +428,8 @@ type made struct {
 	arn       string
 	how       []string // who makes it and how, for permission_delta
 	undecided []string // the Conditions of making it
+	kind      string
+	raised    bool // it can get any policy
 }
 
 // make returns a new user, role or group on which needs are met and that the
@@ -463,14 +467,14 @@ func (a *account) make(s ownState, kind string, needs ...need) made {
 					lines = append(lines, by.name+" can "+action+" on "+old+", which lets it make that role anew")
 				}
 			}
-			return made{arn, lines, conditions}
+			return made{arn: arn, how: lines, undecided: conditions}
 		}
 		return made{}
 	}
 	if m := try([]actor{{"the principal", s.all}}); m.arn != "" {
 		return m
 	}
-	others := s.makes()
+	others := s.makes().as
 	actors := []actor{{"the principal, once it is in another group or a block is off it,", others[s.arn]}}
 	var last []actor
 	for _, arn := range slices.Sorted(maps.Keys(others)) {

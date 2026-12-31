@@ -96,9 +96,10 @@ type account struct {
 	principals           map[string]principal // users, roles and groups by ARN
 	assumes              map[string][]string  // see canAssume
 	blocked              map[string][]roleRow // see blockedRoles
-	taken                map[string][]string  // see takes
+	taken                map[string]took      // see takes
 	arnOf                string               // the start of its users', roles' and groups' ARNs
 	inUse                map[string]string    // who has each name now: see nameKey
+	admins               map[string]bool      // see isAdmin
 	paths                []Path               // the embedded catalog
 	trustNames           map[string][]roleRow // who -> the roles whose trust policy names them
 	searches, share      int                  // see within: how many are left, and the steps that each has at least
@@ -211,31 +212,36 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 			snap.documents["trust:"+r.arn] = r.trust.Text
 		}
 	}
-	fields := 0
+	for _, p := range principals {
+		acct.admins[p.arn] = isAdmin(p, acct.now)
+	}
+	fields := 2 // its own states, and together
 	for _, path := range paths {
-		fields++
+		fields += 2 // where it is open, and what it reaches
 		if path.Also != nil && path.Also.Field != "" {
-			fields++
+			fields += 2
 		}
 	}
-	left := (len(acct.users) + len(acct.roles)) * (fields + 1) // one more for its own states
+	left := (len(acct.users) + len(acct.roles)) * fields
 	acct.bound(opt.steps, left)
 	for _, p := range principals {
 		if p.kind == "group" {
 			continue // a target, never an asset
 		}
 		acct.searches = left
-		left -= fields + 1
+		left -= fields
 		esc := map[string]any{}
-		admin := isAdmin(p, acct.now)
+		admin := acct.admins[p.arn]
 		snap.admins[p.arn] = admin
 		for _, pol := range p.policies {
 			snap.documents[pol.Source] = pol.Doc.Text
 		}
+		reaches := map[string]outcome{} // by field
 		var own []ownState
-		if !admin { // already admin: nothing to escalate to, every path is closed
-			if !acct.within(func() { own = acct.ownStates(p) }) {
-				own = nil
+		whole := true // own has all of them
+		if !admin {   // already admin: nothing to escalate to, every path is closed
+			if whole = acct.within(func() { own = acct.ownStates(p, true) }); !whole {
+				own = acct.ownStates(p, false)
 			}
 		}
 		set := func(field, target string, path Path, extra []string) error {
@@ -246,8 +252,9 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 			}
 			var grants []Grant
 			var delta []string
+			var to outcome
 			if !admin {
-				grants, delta = acct.open(p, own, target, path)
+				grants, delta, to = acct.open(p, own, whole, target, path)
 			}
 			f := map[string]any{"present": len(grants) > 0}
 			if before := snap.evidence[p.arn][field]; len(before) > 0 {
@@ -260,8 +267,10 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 			}
 			if len(grants) > 0 {
 				f["granted_by"] = grants
-				old, _ := f["permission_delta"].([]string)
-				if delta = union(old, delta); len(delta) > 0 {
+				old := reaches[field]
+				reaches[field] = outcome{max(old.level, to.level), old.changes || to.changes}
+				before, _ := f["permission_delta"].([]string)
+				if delta = union(before, delta); len(delta) > 0 {
 					f["permission_delta"] = delta
 				}
 				for _, name := range extra {
@@ -288,6 +297,10 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 					return nil, err
 				}
 			}
+		}
+		acct.together(own, reaches)
+		for field, to := range reaches {
+			esc[field].(map[string]any)["reaches"] = to.level.String()
 		}
 		snap.assets = append(snap.assets, transform.Asset{
 			ID: p.arn, Type: "aws_iam_" + p.kind, Vendor: "aws",
@@ -867,7 +880,7 @@ func loadPrincipals(ctx context.Context, db *sql.DB, source string, bad *transfo
 // loadAccount reads what the resolvers need beyond the principals. Each
 // query reads one table; nothing here combines tables.
 func loadAccount(ctx context.Context, db *sql.DB, principals []principal, bad *transform.Violations) (*account, error) {
-	a := &account{trustedBy: map[string][]string{}, principals: map[string]principal{}, assumes: map[string][]string{}, blocked: map[string][]roleRow{}, taken: map[string][]string{}, inUse: map[string]string{}, trustNames: map[string][]roleRow{}}
+	a := &account{trustedBy: map[string][]string{}, principals: map[string]principal{}, assumes: map[string][]string{}, blocked: map[string][]roleRow{}, taken: map[string]took{}, inUse: map[string]string{}, trustNames: map[string][]roleRow{}, admins: map[string]bool{}}
 	for _, p := range principals {
 		a.principals[p.arn] = p
 		a.inUse[nameKey(p.arn)] = p.arn

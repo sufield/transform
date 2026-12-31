@@ -188,6 +188,41 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
     principal wants`, or `the principal can act as <user>, which can iam:CreateRole on ...`:
     how a new target is made;
   - `the principal can iam:AddUserToGroup on <group>, which gives <user> more access`.
+- **`reaches`** (`iam/reach.go`), beside `granted_by`, says the most that the principal can
+  reach through an open path. It is a fact, not a severity:
+
+  | `reaches` | The path leads to |
+  |---|---|
+  | `admin` | full access: `Action: "*"` on `Resource: "*"`, without a `Deny`, a boundary or a `Condition` |
+  | `unknown` | something that the snapshot doesn't have |
+  | `sensitive` | someone who may read secrets or data: one of the actions in `iam/sensitive.json`, on any resource |
+  | `limited` | anything else, such as writing logs |
+
+  - The highest one counts, in the order of the table, for all targets of the path and for all
+    paths that share a field. So `unknown` hides `sensitive`: the part that isn't known may
+    be more.
+  - It follows each chain to the end: roles that the target can assume, pass or change, keys
+    that it can make, policies that it can attach, and what it can create. Passing an admin
+    role is `admin`, and so is a target that can create a role and give it a policy.
+  - What the principal can do to the target counts too, such as putting it in a group. So do
+    its own permissions, if they and the target together lead further than each alone. If full
+    access takes several paths and none leads there otherwise, each path to someone who can
+    change others is `admin`.
+  - What the principal may read itself, or reach by another path, doesn't count.
+  - A path that adds a policy to its target gives it everything that its `Deny` and boundary
+    leave, also if a `Condition` on `iam:PolicyARN` may allow only some policies. For
+    `put_user_policy` that holds for each user that it can change, although the principal
+    may have no way to act as that user.
+  - `unknown` are: the paths that use existing resources of other services, such as the
+    role of a function (`lambda:UpdateFunctionCode`) or of an instance; a target that may use
+    such a path; one that may assume a role of another account, also through
+    `Resource: "*"`; one that may pass a role to a service that no path uses; and a path that
+    was not worked out fully, unless one of its targets is surely an admin.
+  - `iam/sensitive.json` says how its actions were chosen, what each reads and which are left
+    out.
+  - **It is about IAM policies only.** A resource policy, such as one on a bucket, a key or a
+    secret, can let the target read more, and transform doesn't see it. So `limited` can be
+    too low.
 - **transform compares IAM policies only.** A resource policy, such as one on a bucket
   or a key, can give the target more, and transform doesn't see it: a target that gets
   its access only that way counts as harmless.
@@ -222,7 +257,7 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
     every resource. Half of the steps are shared equally between the users and roles, so one
     of them can't take all. The limit counts steps and not time, so the same snapshot always
     gives the same observation. An account of 200 users, 300 roles, 20 groups and 50
-    policies, a third of whose users can change others, takes 40 million.
+    policies, a third of whose users can change others, takes 50 million.
   - Above 200 ways to combine the removals of one principal, it counts as if all blocks
     were gone and each `Allow` stayed. Above 32 mixes of groups that a user could be put
     in, that user counts as able to do everything that its blocks allow. If 5000

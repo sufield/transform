@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -259,7 +260,9 @@ type view struct {
 	free   bool // without a boundary
 	named  []clause
 	past   []*view // the states before it, and itself
-	how    []int   // what became of each part
+	joined []int   // the groups that others put it in
+	more   []clause
+	how    []int // what became of each part
 	key    string
 	masks  []uint32 // by action: the resources that it may do it on
 }
@@ -405,7 +408,7 @@ func (w world) views(h holder, joined []int, more []clause, own bool, from []int
 		}
 	}
 	look := func(how []int) *view {
-		v := &view{holder: h, free: true, how: how, key: fmt.Sprint(how)}
+		v := &view{holder: h, free: true, how: how, key: fmt.Sprint(how), joined: joined, more: more}
 		for i, p := range parts {
 			switch {
 			case how[i] == away:
@@ -626,7 +629,22 @@ func (w world) newTeam(makes, can func(act, res string) bool) int {
 // actors lists who now can come to act as, and what each can be then. Without
 // raising nobody gets a policy on the way.
 func (w world) actors(now *view, raising bool) map[string][]*view {
-	as, itself := map[string][]*view{now.arn: now.past}, together(now.past)
+	as, _ := w.spread(map[string][]*view{now.arn: now.past}, now, nil, raising, false)
+	return as
+}
+
+// spread lists who can come to act as whom from these views, which are of now if
+// there is one. help may change others too, but doesn't act as anyone. With sure it
+// leaves out a function whose role isn't known. everything says that they may do
+// everything together.
+func (w world) spread(start map[string][]*view, now *view, help []*view, raising, sure bool) (as map[string][]*view, everything bool) {
+	as = map[string][]*view{}
+	maps.Copy(as, start)
+	itself := func(string, string) bool { return false }
+	if now != nil {
+		itself = together(now.past)
+	}
+	begun := false
 	extra := map[string]bool{}  // what others gave: a group or everything
 	with := map[string]string{} // what all may do together, when a holder's views were made: the same gives the same
 	for size, given := 0, 0; ; {
@@ -634,19 +652,22 @@ func (w world) actors(now *view, raising bool) map[string][]*view {
 		for _, views := range as {
 			all = append(all, views...)
 		}
-		if len(all) == size && len(extra) == given {
-			return as
+		if len(all) == size && len(extra) == given && begun {
+			return as, false
 		}
-		size, given = len(all), len(extra)
+		size, given, begun = len(all), len(extra), true
+		full := len(all) > 0 && !slices.ContainsFunc(union32(all), func(m uint32) bool { return m != 1<<len(resourceAt)-1 })
+		steppers := all
+		all = slices.Concat(all, help)
 		can, masks := together(all), union32(all)
 		powers := fmt.Sprint(masks)
-		if !slices.ContainsFunc(masks, func(m uint32) bool { return m != 1<<len(resourceAt)-1 }) { // it may do everything: nobody adds to that
+		if full { // it may do everything: nobody adds to that
 			for _, h := range w.holders {
 				if as[h.arn] == nil && !fixed(h.arn) {
 					as[h.arn] = w.views(h, nil, nil, false, nil, false, func(*view, string, string) bool { return false })
 				}
 			}
-			return as
+			return as, true
 		}
 		// Of the new ones, the first that someone can use, and the first that can get
 		// a policy too: the others give the same.
@@ -660,14 +681,22 @@ func (w world) actors(now *view, raising bool) map[string][]*view {
 				makes = append(makes, h)
 			}
 		}
+		for arn, views := range start { // who isn't one of the holders, but in a group
+			if !slices.ContainsFunc(w.holders, func(o holder) bool { return o.arn == arn }) {
+				makes = append(makes, views[0].holder)
+			}
+		}
 		for _, h := range slices.Concat(w.holders, makes) {
 			isNew := !slices.ContainsFunc(w.holders, func(o holder) bool { return o.arn == h.arn })
-			for _, v := range all {
-				ok := v.may("iam:CreateAccessKey", h.arn) || v.may("iam:CreateLoginProfile", h.arn) || !isNew && v.may("iam:UpdateLoginProfile", h.arn)
+			if isNew && as[h.arn] == nil {
+				as[h.arn] = w.views(h, nil, nil, false, nil, false, func(*view, string, string) bool { return false })
+			}
+			for _, v := range steppers {
+				ok := v.may("iam:CreateAccessKey", h.arn) || v.may("iam:CreateLoginProfile", h.arn) || v.may("iam:UpdateLoginProfile", h.arn)
 				if h.kind == "Role" {
-					ok = isNew || v.assumes(h) || v.may("iam:UpdateAssumeRolePolicy", h.arn) && !fixed(h.arn)
+					ok = v.assumes(h) || v.may("iam:UpdateAssumeRolePolicy", h.arn) && !fixed(h.arn)
 					if h.trusted == function {
-						ok = ok || v.may("lambda:UpdateFunctionCode", "arn:other") ||
+						ok = ok || !sure && v.may("lambda:UpdateFunctionCode", "arn:other") ||
 							v.may("iam:PassRole", h.arn) && v.may("lambda:CreateFunction", "arn:other") && v.may("lambda:InvokeFunction", "arn:other")
 					}
 				}
@@ -704,8 +733,11 @@ func (w world) actors(now *view, raising bool) map[string][]*view {
 			seen := map[string]bool{}
 			var views []*view
 			var from []int
-			if h.arn == now.arn {
+			if now != nil && h.arn == now.arn {
 				from = now.how
+			} else if start[h.arn] != nil {
+				as[h.arn] = w.grow(start[h.arn], joins, raising, can, func(list any) { extra[fmt.Sprint(h.arn, list)] = true })
+				continue
 			}
 			for _, joined := range joins {
 				var more []clause
@@ -714,7 +746,7 @@ func (w world) actors(now *view, raising bool) map[string][]*view {
 				}
 				extra[fmt.Sprint(h.arn, joined, more)] = true
 				for _, v := range w.views(h, joined, more, false, from, false, func(_ *view, act, res string) bool {
-					return can(act, res) && (h.arn != now.arn || !itself(act, res))
+					return can(act, res) && (now == nil || h.arn != now.arn || !itself(act, res))
 				}) {
 					if key := fmt.Sprint(joined, more, v.key); !seen[key] {
 						seen[key] = true
@@ -722,12 +754,143 @@ func (w world) actors(now *view, raising bool) map[string][]*view {
 					}
 				}
 			}
-			if h.arn == now.arn {
+			if now != nil && h.arn == now.arn {
 				views = append(slices.Clone(now.past), views...)
 			}
 			as[h.arn] = views
 		}
 	}
+}
+
+// grow is what others can make of someone that a path leads to.
+func (w world) grow(start []*view, joins [][]int, raising bool, can func(act, res string) bool, tell func(any)) (out []*view) {
+	seen := map[string]bool{}
+	for _, v := range start {
+		out = append(out, v)
+		for _, add := range joins {
+			joined, more := slices.Clone(v.joined), v.more
+			for _, g := range add {
+				if !slices.Contains(joined, g) {
+					joined = append(joined, g)
+				}
+			}
+			if more != nil && len(joined) > len(v.joined) {
+				continue // it has everything
+			}
+			if raising && w.raised(v.holder, joined, can) {
+				more = everyone
+			}
+			tell(fmt.Sprint(joined, more))
+			for _, o := range w.views(v.holder, joined, more, false, v.how, false, func(_ *view, act, res string) bool { return can(act, res) }) {
+				if key := fmt.Sprint(joined, more, o.key); !seen[key] {
+					seen[key] = true
+					out = append(out, o)
+				}
+			}
+		}
+	}
+	return out
+}
+
+var everyone = []clause{{act: "*", res: "*"}} // what an admin has
+
+// giving are the paths that add a policy to their target.
+var giving = strings.Fields("attach_role_policy put_role_policy attach_user_policy_access_key put_user_policy_access_key")
+
+// after is what now can make of the target of a path once the path has given it.
+func (w world) after(now *view, makes func() func(act, res string) bool, field string, t holder) []*view {
+	can := together(now.past)
+	move := func(_ *view, act, res string) bool { return can(act, res) }
+	never := func(*view, string, string) bool { return false }
+	if slices.Contains(giving, field) {
+		if t.arn == now.arn {
+			return w.views(t, nil, everyone, false, now.how, false, never)
+		}
+		return w.views(t, nil, everyone, false, nil, false, move)
+	}
+	joins := [][]int{nil}
+	if t.kind == "User" {
+		var places []int
+		for g, team := range teams {
+			if can("iam:AddUserToGroup", team) && !slices.Contains(t.groups, g) {
+				places = append(places, g)
+			}
+		}
+		if g := w.newTeam(makes(), can); g >= 0 {
+			places = append(places, g)
+		}
+		for _, g := range places {
+			for _, j := range joins {
+				joins = append(joins, append(slices.Clone(j), g))
+			}
+		}
+	}
+	return w.grow(w.views(t, nil, nil, false, nil, false, never), joins, true, can, func(any) {})
+}
+
+// admins says which paths of h, in the state now, lead to full access: first by what
+// the target can do, then also with the help of what h may do itself. any says that
+// all paths together do. For a group it leaves out the blocks of h, so
+// that one can be too high.
+func (w world) admins(now *view, targets map[string][]string) (out map[string]bool, any bool) {
+	out = map[string]bool{}
+	alone := sync.OnceValue(func() bool {
+		if _, full := w.spread(nil, nil, now.past, true, true); full {
+			return true
+		}
+		return slices.ContainsFunc(now.past, func(v *view) bool {
+			return !slices.ContainsFunc(v.all(), func(m uint32) bool { return m != 1<<len(resourceAt)-1 })
+		})
+	})
+	makes := sync.OnceValue(func() func(act, res string) bool { return w.makes(now) })
+	same := map[string]bool{} // paths to the same targets that do the same
+	for _, field := range slices.Concat(slices.Collect(maps.Keys(fields)), slices.Collect(maps.Keys(longer))) {
+		list := targets[field]
+		key := fmt.Sprint(slices.Contains(giving, field), field == "add_user_to_group", field == "passrole_createfunction", slices.Sorted(slices.Values(list)), slices.Sorted(slices.Values(targets[field+" name"])))
+		if yes, known := same[key]; known {
+			out[field] = yes
+			continue
+		}
+		start := map[string][]*view{}
+		for _, arn := range list {
+			i := slices.IndexFunc(w.holders, func(h holder) bool { return h.arn == arn })
+			g := slices.Index(teams, arn)
+			switch {
+			case i >= 0:
+				start[arn] = append(start[arn], w.after(now, makes, field, w.holders[i])...)
+			case g >= 0: // who joins has no block, so nothing of h matters but its name
+				who := holder{arn: now.arn, kind: "User", boundary: -1, groups: []int{g}}
+				if now.kind != "User" {
+					who.arn = acct + "user/z"
+				}
+				can := together(now.past)
+				var more []clause
+				if w.raised(w.groups[g], nil, can) {
+					more = everyone
+				}
+				start[who.arn] = append(start[who.arn], w.views(who, nil, more, false, nil, false, func(_ *view, act, res string) bool { return can(act, res) })...)
+			}
+		}
+		for _, name := range targets[field+" name"] {
+			kind, _, _ := strings.Cut(strings.TrimPrefix(name, acct), "/")
+			h := holder{arn: name, kind: strings.ToUpper(kind[:1]) + kind[1:], boundary: -1}
+			if h.kind != "User" || slices.Contains(giving, field) {
+				out[field] = true // it counts only because it can get a policy, and nothing blocks it
+				continue
+			}
+			start[name] = append(start[name], w.after(now, makes, field, h)...)
+		}
+		if len(start) == 0 || out[field] {
+			continue
+		}
+		_, out[field] = w.spread(start, nil, nil, true, true)
+		if !out[field] && !alone() && (now.kind == "User" || field != "add_user_to_group") { // a role adds others, and can't act as them
+			_, out[field] = w.spread(start, nil, now.past, true, true)
+		}
+		same[key] = out[field]
+	}
+	_, any = w.spread(map[string][]*view{now.arn: now.past}, now, nil, true, true)
+	return out, any
 }
 
 // makes says what whoever now can act as may do together. iam:CreateRole counts on
@@ -885,6 +1048,34 @@ func (w world) open(h holder) map[string][]string {
 	return out
 }
 
+// follow adds to what open found which of its paths lead to an admin, and whether
+// all paths together do. It is false if that takes too long.
+func (w world) follow(h holder, found map[string][]string) (ok bool) {
+	budget := 60_000
+	w.budget = &budget
+	defer func() {
+		if r := recover(); r != nil && r != errTooBig {
+			panic(r)
+		}
+	}()
+	states := w.views(h, nil, nil, true, nil, false, func(now *view, act, res string) bool { return now.may(act, res) })
+	for _, now := range states {
+		if slices.ContainsFunc(states, func(v *view) bool { return v != now && slices.Contains(v.past, now) }) {
+			continue // h goes on
+		}
+		full, any := w.admins(now, found)
+		for field, yes := range full {
+			if yes && !slices.Contains(found["admin"], field) {
+				found["admin"] = append(found["admin"], field)
+			}
+		}
+		if any {
+			found["any admin"] = []string{"yes"}
+		}
+	}
+	return true
+}
+
 // openAll is open for every holder. It is false if the world is too big.
 func (w world) openAll() (out []map[string][]string, ok bool) {
 	defer func() {
@@ -958,6 +1149,7 @@ func (w world) store(t *testing.T, db *sql.DB) {
 
 func TestAgainstBruteForce(t *testing.T) {
 	const worlds, shards = 2000, 8
+	defer debug.SetGCPercent(debug.SetGCPercent(1000)) // else most of the time goes there
 	var mu sync.Mutex
 	count := map[string]int{}
 	checked := slices.Concat(slices.Collect(maps.Keys(fields)), slices.Collect(maps.Keys(longer)))
@@ -1023,6 +1215,45 @@ func TestAgainstBruteForce(t *testing.T) {
 							count[name] += len(list)
 						}
 						mu.Unlock()
+						if !w.follow(h, want) {
+							mu.Lock()
+							count["too far to follow"]++
+							mu.Unlock()
+							continue
+						}
+						mu.Lock()
+						count["admin"] += len(want["admin"])
+						mu.Unlock()
+						for field, to := range reachesOf(t, few, h.arn) {
+							if !slices.Contains(checked, field) {
+								continue
+							}
+							cut := slices.ContainsFunc(few.Evidence(h.arn, field), func(g Grant) bool { return strings.Contains(g.Latent, notWorkedOut) })
+							if to == "admin" && want["any admin"] == nil && !slices.Contains(want["admin"], field) || cut && to != "admin" && to != "unknown" {
+								t.Fatalf("seed %d: %s %s reaches %s with too few steps (unsettled: %t), brute force has an admin for %q, any: %q\n%s", seed, h.arn, field, to, cut, want["admin"], want["any admin"], w)
+							}
+						}
+						says := reachesOf(t, s, h.arn)
+						full := slices.Contains(slices.Collect(maps.Values(says)), "admin")
+						if want["any admin"] != nil && !full {
+							t.Fatalf("seed %d: %s can become an admin, and no path says so: %v\n%s", seed, h.arn, says, w)
+						}
+						blocked := h.boundary >= 0 || slices.ContainsFunc(w.parts(h, nil, nil), func(p part) bool {
+							return hasADeny(p.text) || p.policy >= 0 && slices.ContainsFunc(w.policies[p.policy], hasADeny)
+						})
+						for _, field := range checked {
+							got, admin := says[field] == "admin", slices.Contains(want["admin"], field)
+							if got == admin || field == "add_user_to_group" && blocked && admin {
+								continue
+							}
+							if got && want["any admin"] != nil && want["admin"] == nil { // only with another path
+								mu.Lock()
+								count["together"]++
+								mu.Unlock()
+								continue
+							}
+							t.Fatalf("seed %d: %s %s reaches %q, brute force has an admin for %q, any: %q\n%s", seed, h.arn, field, says[field], want["admin"], want["any admin"], w)
+						}
 					}
 				}
 			})
@@ -1031,8 +1262,11 @@ func TestAgainstBruteForce(t *testing.T) {
 	if n := count["too big"]; n > worlds/10 {
 		t.Errorf("%d of %d accounts were too big", n, worlds)
 	}
+	if n := count["too far to follow"]; n > worlds*len(slices.Concat(users, roles))/10 {
+		t.Errorf("the ends of %d users and roles were not checked", n)
+	}
 	t.Logf("open targets: %v", count)
-	for _, name := range append(checked, "removal", "new", "unsettled") {
+	for _, name := range append(checked, "removal", "new", "unsettled", "admin") {
 		if !t.Failed() && count[name] < worlds/20 {
 			t.Errorf("%s: only %d targets", name, count[name])
 		}

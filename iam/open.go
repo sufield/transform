@@ -10,17 +10,22 @@ import (
 // itself. The first one is the principal as captured.
 type ownState struct {
 	state
-	shown principal                     // for the evidence: see in
-	gives func(target string) []string  // see gives; for a user that gives nothing by itself, see joins
-	acts  func() map[string][]principal // see actsAs
-	makes func() map[string][]principal // the same without raising: who may create a target
-	all   []principal                   // what it was on the way, and what it is
-	joins func() []string               // see joins, for a new user
+	shown principal                    // for the evidence: see in
+	gives func(target string) []string // see gives; for a user that gives nothing by itself, see joins
+	acts  func() cast                  // see actsAs
+	makes func() cast                  // the same without raising: who may create a target
+	alone func() level                 // how far its own permissions lead without a path
+	teams func() []principal           // see teams
+	all   []principal                  // what it was on the way, and what it is
+	joins func() []string              // see joins, for a new user
 }
 
-// ownStates lists p and what it can become by removing its own blocks.
-func (a *account) ownStates(p principal) []ownState {
-	all := states(p, false, func(now principal, action, resource string) bool { return may(now, action, resource, a.now) })
+// ownStates lists p and what it can become by removing its own blocks. Without
+// removing it is only p.
+func (a *account) ownStates(p principal, removing bool) []ownState {
+	all := states(p, false, func(now principal, action, resource string) bool {
+		return removing && may(now, action, resource, a.now)
+	})
 	out := make([]ownState, len(all))
 	for i, s := range all {
 		var way []principal
@@ -29,8 +34,15 @@ func (a *account) ownStates(p principal) []ownState {
 		}
 		way = append(way, s.principal)
 		now := ownState{state: s, shown: p.in(s.at, true), gives: gives(way, a), all: way,
-			acts:  sync.OnceValue(func() map[string][]principal { return a.actsAs(way, true) }),
-			makes: sync.OnceValue(func() map[string][]principal { return a.actsAs(way, false) })}
+			acts:  sync.OnceValue(func() cast { return a.actsAs(way, true) }),
+			makes: sync.OnceValue(func() cast { return a.actsAs(way, false) }),
+			alone: sync.OnceValue(func() level {
+				if slices.ContainsFunc(way, func(q principal) bool { return isAdmin(q, a.now) }) {
+					return admin
+				}
+				return a.levelOf(a.spread(nil, way, true, true))
+			})}
+		now.teams = sync.OnceValue(func() []principal { return a.teams(now) })
 		out[i] = now
 		out[i].joins = sync.OnceValue(func() []string { return a.joins(now, principal{kind: "user"}) })
 		joined := map[string][]string{}
@@ -54,10 +66,13 @@ func (a *account) ownStates(p principal) []ownState {
 // next removal: the principal has done it by then.
 //
 // If the search reaches the bound, the path is open and the evidence says so, with
-// what was found before.
-func (a *account) open(p principal, own []ownState, target string, path Path) (grants []Grant, delta []string) {
+// what was found before. whole is false if own hasn't all states for that reason.
+func (a *account) open(p principal, own []ownState, whole bool, target string, path Path) (grants []Grant, delta []string, to outcome) {
+	var news []made
+	var ends []string // the targets
+	sure := false     // one of them has full access
 	var created []Grant
-	done := own != nil && a.within(func() {
+	done := a.within(func() {
 		made := make([]bool, len(own))                                           // by state: it has a new target, or had one before
 		reached, found := make([][]string, len(own)), make([][]string, len(own)) // by state; "" is a grant without a target
 		for i, s := range own {
@@ -65,10 +80,14 @@ func (a *account) open(p principal, own []ownState, target string, path Path) (g
 				if reached[i] = targetSet(g); reached[i] == nil {
 					reached[i] = []string{""}
 				}
+				if path.Compare && target != "group" { // sure to give more, whatever comes after
+					sure = sure || slices.ContainsFunc(reached[i], func(t string) bool { return a.admins[t] })
+				}
 			}
 			way := append(slices.Clip(s.before), i)
 			if made[i] = slices.ContainsFunc(s.before, func(j int) bool { return made[j] }); path.Create != "" && !made[i] {
-				g, how := a.openNew(s, own, way, path)
+				n, g, how := a.openNew(s, own, way, path)
+				news = append(news, n...)
 				if made[i] = g != nil; made[i] {
 					created = mergeGrants(created, g)
 					delta = slices.Concat(delta, s.ways, how)
@@ -80,9 +99,10 @@ func (a *account) open(p principal, own []ownState, target string, path Path) (g
 			a.now.spend(len(way) * len(found[i]))
 			found[i] = slices.DeleteFunc(found[i], func(t string) bool {
 				return slices.ContainsFunc(s.before, func(j int) bool { _, ok := slices.BinarySearch(found[j], t); return ok }) ||
-					path.Compare && len(s.gives(t)) == 0 || path.Usable && t != "" && s.acts()[t] == nil
+					path.Compare && len(s.gives(t)) == 0 || path.Usable && t != "" && s.acts().as[t] == nil
 			})
 			fresh := found[i] // not open before
+			ends = union(ends, fresh)
 			if len(fresh) == 0 {
 				continue
 			}
@@ -101,10 +121,22 @@ func (a *account) open(p principal, own []ownState, target string, path Path) (g
 		grants = slices.DeleteFunc(grants, func(g Grant) bool { return g.Latent != "" })
 	}
 	grants = mergeGrants(grants, created)
-	if !done {
-		grants = settle(grants, a.unsettled(p, own, target, path))
+	if done = done && whole; !done {
+		known := own
+		if !whole {
+			known = nil
+		}
+		grants = settle(grants, a.unsettled(p, known, target, path))
 	}
-	return grants, union(delta, nil)
+	if len(grants) > 0 {
+		if to = (outcome{admin, true}); !sure {
+			to = a.follow(own, target, path, ends, news)
+		}
+		if !done {
+			to.level = max(to.level, unknown)
+		}
+	}
+	return grants, union(delta, nil), to
 }
 
 // grants returns the grants of a path in one state, with only these targets if

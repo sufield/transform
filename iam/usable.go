@@ -23,7 +23,22 @@ type permits func(action, resource string) bool
 // role that it assumes, passes to a service or changes the trust policy of, a
 // policy added, a block removed, a user put in a group, a new user, role or group.
 // Without raising nobody gets a policy: who is left needs no other path first.
-func (a *account) actsAs(own []principal, raising bool) map[string][]principal {
+func (a *account) actsAs(own []principal, raising bool) cast {
+	return a.spread([]end{{is: own, own: true}}, nil, raising, false)
+}
+
+// cast is everybody that someone can come to act as, and what each can be then.
+type cast struct {
+	as      map[string][]principal
+	admin   bool // one of them has full access
+	unsure  bool // with sure: someone can act as somebody that the snapshot doesn't have
+	changes bool // someone can change others
+}
+
+// spread is actsAs from more than one start. help has principals that change
+// others too, but that take no step themselves. With sure it leaves out what only
+// may be a step, see took.
+func (a *account) spread(from []end, help []principal, raising, sure bool) (out cast) {
 	// Each round makes a list again only for who is new, or for all if those who
 	// change IAM differ from the round before. A list of the same size is the same:
 	// see become.
@@ -31,11 +46,9 @@ func (a *account) actsAs(own []principal, raising bool) map[string][]principal {
 		weight int
 		raised bool
 	}
-	p := own[len(own)-1]
 	as, order := map[string][]principal{}, []string(nil)
 	sizes, asked := map[string]size{}, map[string]size{} // asked: when takes had it
 	writing := map[string][]principal{}                  // the ones of as that change IAM
-	admin := false
 	set := func(arn string, list []principal, raised bool) {
 		if as[arn] == nil {
 			order = append(order, arn)
@@ -47,17 +60,26 @@ func (a *account) actsAs(own []principal, raising bool) map[string][]principal {
 			for _, q := range list {
 				if changesIAM(q) {
 					writing[arn] = append(writing[arn], q)
+					out.changes = true
 				}
-				admin = admin || isAdmin(q, a.now)
+				out.admin = out.admin || isAdmin(q, a.now)
 			}
 		}
 	}
-	set(p.arn, own, false)
-	newUser, added := "", map[string]bool{} // not as in the snapshot
+	starts, added := map[string][]end{}, map[string]bool{} // added: not as in the snapshot
+	for _, e := range from {
+		arn := e.is[0].arn
+		starts[arn] = append(starts[arn], e)
+		added[arn] = added[arn] || !e.captured
+		set(arn, slices.Concat(as[arn], e.is), false)
+	}
+	a.now.spend(weigh(help...))
+	helpers := slices.DeleteFunc(slices.Clone(help), func(q principal) bool { return !changesIAM(q) })
+	newUser := ""
 	var newGroup []principal
 	last, done := map[string]size{}, map[string]bool{} // who changed IAM in the round before, and whom become had
-	for {
-		if admin {
+	for first := true; ; first = false {
+		if out.admin {
 			for _, r := range a.roles {
 				if as[r] == nil && !protected(r) {
 					as[r] = []principal{a.principals[r]}
@@ -66,7 +88,7 @@ func (a *account) actsAs(own []principal, raising bool) map[string][]principal {
 			break
 		}
 		a.now.spend(len(order))
-		var all, writers []principal
+		all, writers := slices.Clone(help), slices.Clone(helpers)
 		who := map[string]size{}
 		for _, arn := range order {
 			all = append(all, as[arn]...)
@@ -82,14 +104,19 @@ func (a *account) actsAs(own []principal, raising bool) map[string][]principal {
 			}
 			asked[arn], grew = sizes[arn], true
 			for i, q := range as[arn] {
-				for _, next := range a.takes(q, i == 0 && arn != p.arn && !added[arn]) {
+				took := a.takes(q, i == 0 && !added[arn])
+				steps := took.all
+				if sure {
+					steps, out.unsure = took.sure, out.unsure || took.unsure || a.leavesAccount(q)
+				}
+				for _, next := range steps {
 					if as[next] == nil {
 						set(next, []principal{a.principals[next]}, false)
 					}
 				}
 			}
 		}
-		if !grew && same {
+		if !grew && same && !first {
 			break
 		}
 		if last = who; len(writers) == 0 {
@@ -128,7 +155,7 @@ func (a *account) actsAs(own []principal, raising bool) map[string][]principal {
 				{kind: "role", arn: a.newName("role", free, a.creators(writers, "role"), raise(writers, "role"))},
 				{kind: "user", arn: a.newName("user", free, user, credentials, raise(writers, "user"))},
 			} {
-				if x.arn != "" && as[x.arn] == nil {
+				if x.arn != "" { // also one made anew in the place of a role that is here already
 					added[x.arn] = true
 					set(x.arn, []principal{withPolicy(x, everything)}, false)
 				}
@@ -145,26 +172,41 @@ func (a *account) actsAs(own []principal, raising bool) map[string][]principal {
 				continue
 			}
 			done[arn] = true
-			t, joins := as[arn][0], joins
-			if arn == p.arn {
-				t = p
+			raised := false
+			grow := func(t principal, joins []principal, remove permits) []principal {
+				if len(canRaise(add, t)) > 0 {
+					raised, joins = true, nil // no group gives more than everything
+				}
+				return a.become(t, joins, add, remove)
 			}
-			raised := len(canRaise(add, t)) > 0
-			if raised {
-				joins = nil // no group gives more than everything
-			}
-			if arn != p.arn {
-				set(arn, a.become(t, joins, add, can), raised)
+			if starts[arn] == nil {
+				list := grow(as[arn][0], joins, can)
+				set(arn, list, raised)
 				continue
 			}
-			// What p can take off by itself makes another own state of it.
-			others := func(action, resource string) bool {
-				return can(action, resource) && !anyMay(own, action, resource, a.now)
+			var list []principal
+			for _, e := range starts[arn] {
+				list = append(list, e.is...)
+				if e.own { // what it can take off by itself makes another own state of it
+					others := func(action, resource string) bool {
+						return can(action, resource) && !anyMay(e.is, action, resource, a.now)
+					}
+					list = append(list, grow(e.is[len(e.is)-1], joins, others)[1:]...)
+					continue
+				}
+				for i, q := range e.is {
+					in := joins
+					if i > 0 {
+						in = nil // the principal has mixed them
+					}
+					list = append(list, grow(q, in, can)[1:]...)
+				}
 			}
-			set(arn, slices.Concat(own, a.become(p, joins, add, others)[1:]), raised)
+			set(arn, list, raised)
 		}
 	}
-	return as
+	out.as = as
+	return out
 }
 
 // become returns t and what others can make of it: who adds policies to it or
@@ -239,29 +281,42 @@ func changesIAM(q principal) bool {
 	})
 }
 
+// took has the users and roles that somebody can act as in one step. sure leaves out
+// those of which nothing here can tell, and unsure says that there may be some.
+type took struct {
+	all, sure []string
+	unsure    bool
+}
+
 // takes lists the users and roles that q can act as in one step, by the paths of
 // the catalog. A role counts too if nothing here can tell: one that q may pass
 // and that trusts a service without a path, or whose trust policy has a
-// NotPrincipal or a session of q. captured says that q is as in the snapshot.
-func (a *account) takes(q principal, captured bool) []string {
+// NotPrincipal or a session of q, or that a function of the account may have.
+// captured says that q is as in the snapshot.
+func (a *account) takes(q principal, captured bool) took {
 	if out, ok := a.taken[q.arn]; ok && captured {
 		return out
 	}
+	unsure := false
 	out := targetSet(assumeRole(q, a))
 	reach := func(actions, candidates []string) {
 		out = append(out, targetSet(evaluate(q, actions, candidates, nil, "", false, a.now))...)
 	}
 	for _, path := range a.paths {
-		switch {
-		case path.Target == "service_resource":
-			check, probe := latentCheck(a.id, path.Target, path, q)
-			if evaluate(q, path.Actions, nil, check, probe, false, a.now) != nil {
-				out = append(out, a.trustedBy[serviceOf(path)]...)
-			}
-		case path.Compare && slices.Contains([]string{"other_user", "role", "service_role"}, path.Target):
+		if path.Compare && slices.Contains([]string{"other_user", "role", "service_role"}, path.Target) {
 			reach(path.Actions, resolvers[path.Target](a, q, path))
 		}
 	}
+	sure := slices.Clone(out)
+	for _, path := range a.paths {
+		if path.Target == "service_resource" {
+			check, probe := latentCheck(a.id, path.Target, path, q)
+			if evaluate(q, path.Actions, nil, check, probe, false, a.now) != nil {
+				out, unsure = append(out, a.trustedBy[serviceOf(path)]...), true
+			}
+		}
+	}
+	before := len(out)
 	for service, roles := range a.trustedBy {
 		if !slices.ContainsFunc(a.paths, func(p Path) bool { return serviceOf(p) == service }) {
 			reach([]string{"iam:PassRole"}, roles)
@@ -278,12 +333,14 @@ func (a *account) takes(q principal, captured bool) []string {
 			}
 		}
 	}
+	unsure = unsure || len(out) > before
 	slices.Sort(out)
-	out = slices.Compact(out)
+	slices.Sort(sure)
+	it := took{slices.Compact(out), slices.Compact(sure), unsure}
 	if captured {
-		a.taken[q.arn] = out
+		a.taken[q.arn] = it
 	}
-	return out
+	return it
 }
 
 // serviceOf is the service whose role a path uses.
