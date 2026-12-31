@@ -1,8 +1,10 @@
 package iam
 
 import (
+	"cmp"
 	"slices"
 	"sync"
+	"time"
 )
 
 // ownState is a principal without some of its own blocks, which it can remove
@@ -12,6 +14,9 @@ type ownState struct {
 	shown principal                     // for the evidence: see in
 	gives func(target string) []string  // see gives
 	acts  func() map[string][]principal // see actsAs
+	makes func() map[string][]principal // the same without raising: who may create a target
+	all   []principal                   // what it was on the way, and what it is
+	joins func() []string               // see joins
 }
 
 // ownStates lists p and what it can become by removing its own blocks.
@@ -24,8 +29,11 @@ func (a *account) ownStates(p principal) []ownState {
 			way = append(way, all[j].principal)
 		}
 		way = append(way, s.principal)
-		out[i] = ownState{state: s, shown: p.in(s.at, true), gives: gives(way, a),
-			acts: sync.OnceValue(func() map[string][]principal { return a.actsAs(way) })}
+		now := ownState{state: s, shown: p.in(s.at, true), gives: gives(way, a), all: way,
+			acts:  sync.OnceValue(func() map[string][]principal { return a.actsAs(way, true) }),
+			makes: sync.OnceValue(func() map[string][]principal { return a.actsAs(way, false) })}
+		out[i] = now
+		out[i].joins = sync.OnceValue(func() []string { return a.joins(now) })
 	}
 	return out
 }
@@ -35,6 +43,8 @@ func (a *account) ownStates(p principal) []ownState {
 // the removals that open it. An action that a state allows still counts after the
 // next removal: the principal has done it by then.
 func (a *account) open(own []ownState, target string, path Path) (grants []Grant, delta []string) {
+	var created []Grant
+	made := make([]bool, len(own))                                           // by state: it has a new target, or had one before
 	reached, found := make([][]string, len(own)), make([][]string, len(own)) // by state; "" is a grant without a target
 	for i, s := range own {
 		if g := a.grants(s, target, path, nil); len(g) > 0 {
@@ -43,6 +53,13 @@ func (a *account) open(own []ownState, target string, path Path) (grants []Grant
 			}
 		}
 		way := append(slices.Clip(s.before), i)
+		if made[i] = slices.ContainsFunc(s.before, func(j int) bool { return made[j] }); path.Create != "" && !made[i] {
+			g, how := a.openNew(s, own, way, path)
+			if made[i] = g != nil; made[i] {
+				created = mergeGrants(created, g)
+				delta = slices.Concat(delta, s.ways, how)
+			}
+		}
 		for _, j := range way {
 			found[i] = union(found[i], reached[j])
 		}
@@ -64,7 +81,10 @@ func (a *account) open(own []ownState, target string, path Path) (grants []Grant
 			}
 		}
 	}
-	return grants, union(delta, nil)
+	if created != nil { // the latent form says that none exists: the new one says it better
+		grants = slices.DeleteFunc(grants, func(g Grant) bool { return g.Latent != "" })
+	}
+	return mergeGrants(grants, created), union(delta, nil)
 }
 
 // grants returns the grants of a path in one state, with only these targets if
@@ -85,9 +105,15 @@ func (a *account) grants(s ownState, target string, path Path, only []string) []
 		check = nil
 	}
 	candidates = slices.DeleteFunc(candidates, left)
-	grants := evaluate(s.principal, path.Actions, candidates, check, probe, path.SameTarget, a.now)
+	return s.evaluate(path.Actions, candidates, check, probe, path.SameTarget, a.now)
+}
+
+// evaluate is evaluate for the principal in this state, with the statements as
+// captured.
+func (s ownState) evaluate(actions, candidates []string, latent func(statement) (string, []string), probe string, sameTarget bool, now time.Time) []Grant {
+	grants := evaluate(s.principal, actions, candidates, latent, probe, sameTarget, now)
 	if s.ways != nil && len(grants) > 0 {
-		grants = evaluate(s.shown, path.Actions, targetSet(grants), check, probe, path.SameTarget, a.now)
+		grants = evaluate(s.shown, actions, targetSet(grants), latent, probe, sameTarget, now)
 	}
 	return grants
 }
@@ -100,13 +126,14 @@ func mergeGrants(a, b []Grant) []Grant {
 	}
 	for _, g := range b {
 		i := slices.IndexFunc(a, func(o Grant) bool {
-			return o.Policy == g.Policy && o.StatementIndex == g.StatementIndex && o.Action == g.Action && o.Latent == g.Latent
+			return o.Policy == g.Policy && o.StatementIndex == g.StatementIndex && o.Action == g.Action
 		})
 		if i < 0 {
 			a = append(a, g)
 			continue
 		}
 		a[i].Targets = union(a[i].Targets, g.Targets)
+		a[i].Latent = cmp.Or(a[i].Latent, g.Latent)
 		a[i].UndecidedConditions = union(a[i].UndecidedConditions, g.UndecidedConditions)
 	}
 	return a

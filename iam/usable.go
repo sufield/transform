@@ -17,16 +17,18 @@ const maxJoins = 32
 type permits func(action, resource string) bool
 
 // actsAs returns the users and roles that a principal can come to act as, itself
-// too, until it has every role that the account may change. own is what the
-// principal was on the way to what it is now, the last one.
+// too, or all that the account may change once one of them is an admin. own is
+// what the principal was on the way to what it is now, the last one.
 // Whoever it can act as helps with the next one: a key or password of a user, a
 // role that it assumes, passes to a service or changes the trust policy of, a
-// policy added, a block removed, a user put in a group.
-func (a *account) actsAs(own []principal) map[string][]principal {
+// policy added, a block removed, a user put in a group, a new user, role or group.
+// Without raising nobody gets a policy: who is left needs no other path first.
+func (a *account) actsAs(own []principal, raising bool) map[string][]principal {
 	p := own[len(own)-1]
 	as, order := map[string][]principal{p.arn: own}, []string{p.arn}
-	missing := func(role string) bool { return as[role] == nil && !protected(role) }
-	for before := 0; slices.ContainsFunc(a.roles, missing); {
+	newUser := ""
+	var newGroup []principal
+	for before := 0; ; {
 		var all, writers []principal
 		for _, arn := range order {
 			all = append(all, as[arn]...)
@@ -35,6 +37,14 @@ func (a *account) actsAs(own []principal) map[string][]principal {
 			break
 		}
 		before = len(all)
+		if slices.ContainsFunc(all, func(q principal) bool { return isAdmin(q, a.now) }) {
+			for _, r := range a.roles {
+				if as[r] == nil && !protected(r) {
+					as[r] = []principal{a.principals[r]}
+				}
+			}
+			break
+		}
 		for _, q := range all {
 			if changesIAM(q) {
 				writers = append(writers, q)
@@ -42,7 +52,7 @@ func (a *account) actsAs(own []principal) map[string][]principal {
 		}
 		for _, arn := range slices.Clone(order) {
 			for i, q := range as[arn] {
-				for _, next := range a.takes(q, i == 0 && arn != p.arn) {
+				for _, next := range a.takes(q, i == 0 && arn != p.arn && a.principals[arn].arn != "") {
 					if as[next] == nil {
 						as[next] = []principal{a.principals[next]}
 						order = append(order, next)
@@ -56,17 +66,50 @@ func (a *account) actsAs(own []principal) map[string][]principal {
 		can := func(action, resource string) bool {
 			return anyMay(writers, action, resource, a.now)
 		}
-		joins := slices.DeleteFunc(slices.Clone(a.groups), func(g string) bool { return !can("iam:AddUserToGroup", g) })
+		add := can
+		if !raising {
+			add = func(string, string) bool { return false }
+		}
+		var joins []principal
+		for _, g := range a.groups {
+			if can("iam:AddUserToGroup", g) {
+				joins = append(joins, a.principals[g])
+			}
+		}
+		user, credentials := creators(writers, "user"), need{all, []string{"iam:CreateAccessKey", "iam:CreateLoginProfile"}}
+		if raising { // a new one with a policy of its own may do everything
+			if newGroup == nil {
+				if g := a.newName("group", creators(writers, "group"), raise(writers, "group"), need{writers, []string{"iam:AddUserToGroup"}}); g != "" {
+					newGroup = []principal{withPolicy(principal{arn: g, kind: "group"}, everything)}
+				}
+			}
+			joins = append(joins, newGroup...)
+			for _, x := range []principal{
+				{kind: "role", arn: a.newName("role", creators(writers, "role"), raise(writers, "role"))},
+				{kind: "user", arn: a.newName("user", user, credentials, raise(writers, "user"))},
+			} {
+				if x.arn != "" && as[x.arn] == nil {
+					as[x.arn] = []principal{withPolicy(x, everything)}
+					order = append(order, x.arn)
+				}
+			}
+		}
+		if newUser == "" && len(joins) > 0 {
+			if newUser = a.newName("user", user, credentials); newUser != "" && as[newUser] == nil {
+				as[newUser] = []principal{{arn: newUser, kind: "user"}}
+				order = append(order, newUser)
+			}
+		}
 		for _, arn := range order {
 			if arn != p.arn {
-				as[arn] = a.become(a.principals[arn], joins, can, can)
+				as[arn] = a.become(as[arn][0], joins, add, can)
 				continue
 			}
 			// What p can take off by itself makes another own state of it.
 			others := func(action, resource string) bool {
 				return can(action, resource) && !anyMay(own, action, resource, a.now)
 			}
-			as[arn] = slices.Concat(own, a.become(p, joins, can, others)[1:])
+			as[arn] = slices.Concat(own, a.become(p, joins, add, others)[1:])
 		}
 	}
 	return as
@@ -75,10 +118,10 @@ func (a *account) actsAs(own []principal) map[string][]principal {
 // become returns t and what others can make of it: who adds policies to it or
 // puts it in groups, and who removes its blocks. The more they may do, the longer
 // the list: actsAs relies on that.
-func (a *account) become(t principal, joins []string, add, remove permits) []principal {
+func (a *account) become(t principal, joins []principal, add, remove permits) []principal {
 	from := []principal{t}
 	for _, g := range joins {
-		if t.kind != "user" || slices.Contains(t.groups, g) {
+		if t.kind != "user" || slices.Contains(t.groups, g.arn) {
 			continue
 		}
 		if len(from) >= maxJoins {
@@ -86,7 +129,7 @@ func (a *account) become(t principal, joins []string, add, remove permits) []pri
 			break
 		}
 		for _, q := range from {
-			from = append(from, q.join(a.principals[g]))
+			from = append(from, q.join(g))
 		}
 	}
 	for _, q := range from {
@@ -125,20 +168,17 @@ func (t principal) join(g principal) principal {
 	return t
 }
 
-// writes are the actions that add a policy to a user or role, or remove a block.
+// writes are the actions that add a policy to a user or role, remove a block, or
+// make a new user, role or group.
 var writes = strings.Fields(`iam:AddUserToGroup iam:RemoveUserFromGroup iam:CreatePolicyVersion iam:SetDefaultPolicyVersion
 	iam:AttachUserPolicy iam:PutUserPolicy iam:DetachUserPolicy iam:DeleteUserPolicy iam:DeleteUserPermissionsBoundary iam:PutUserPermissionsBoundary
 	iam:AttachRolePolicy iam:PutRolePolicy iam:DetachRolePolicy iam:DeleteRolePolicy iam:DeleteRolePermissionsBoundary iam:PutRolePermissionsBoundary
-	iam:AttachGroupPolicy iam:PutGroupPolicy iam:DetachGroupPolicy iam:DeleteGroupPolicy`)
+	iam:AttachGroupPolicy iam:PutGroupPolicy iam:DetachGroupPolicy iam:DeleteGroupPolicy iam:CreateUser iam:CreateRole iam:CreateGroup`)
 
 // changesIAM reports whether an Allow of q has one of writes: who has none is
 // left out early.
 func changesIAM(q principal) bool {
-	return slices.ContainsFunc(q.policies, func(pol policy) bool {
-		return slices.ContainsFunc(pol.Doc.Statement, func(s statement) bool {
-			return s.Effect == effectAllow && slices.ContainsFunc(writes, func(action string) bool { _, ok := s.Allows(action); return ok })
-		})
-	})
+	return slices.ContainsFunc(writes, func(action string) bool { return names(q, action) })
 }
 
 // takes lists the users and roles that q can act as in one step, by the paths of

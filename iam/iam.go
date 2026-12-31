@@ -35,7 +35,7 @@ type Grant struct {
 	Statement           string   `json:"statement"`
 	Action              string   `json:"action"`
 	Targets             []string `json:"targets,omitempty"`
-	Latent              string   `json:"latent,omitempty"` // covers every resource of a type, none exists yet
+	Latent              string   `json:"latent,omitempty"` // instead of Targets: covers every resource of a type, none exists yet, or one that the principal can create
 	UndecidedConditions []string `json:"undecided_conditions,omitempty"`
 	StatementIndex      int      `json:"-"` // the statement's position in the policy, from 0: two statements can share a Sid
 	Match               string   `json:"-"` // how the statement covers the action: "named", "wildcard" or "not_action"; see Statement.Allows
@@ -95,6 +95,8 @@ type account struct {
 	assumes              map[string][]string  // see canAssume
 	blocked              map[string][]roleRow // see blockedRoles
 	taken                map[string][]string  // see takes
+	arnOf                string               // the start of its users', roles' and groups' ARNs
+	inUse                map[string]bool      // the names that AWS wouldn't take again: see nameKey
 	paths                []Path               // the embedded catalog
 }
 
@@ -195,6 +197,9 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 		return nil, fmt.Errorf("captured_at: %w", err)
 	}
 	acct.id, acct.paths = meta.AccountID, catalog
+	if len(principals) > 0 {
+		acct.arnOf = partition(principals[0].arn) + "iam::" + acct.id + ":"
+	}
 	snap := &Snapshot{CapturedAt: meta.CapturedAt, AccountID: meta.AccountID, ToolVersion: opt.ToolVersion, CollectedBy: opt.CollectedBy, paths: opt.Paths, source: meta.Source,
 		evidence: map[string]map[string][]Grant{}, admins: map[string]bool{}, documents: map[string]string{}}
 	for _, r := range acct.roleTrust {
@@ -832,9 +837,10 @@ func loadPrincipals(ctx context.Context, db *sql.DB, source string, bad *transfo
 // loadAccount reads what the resolvers need beyond the principals. Each
 // query reads one table; nothing here combines tables.
 func loadAccount(ctx context.Context, db *sql.DB, principals []principal, bad *transform.Violations) (*account, error) {
-	a := &account{trustedBy: map[string][]string{}, principals: map[string]principal{}, assumes: map[string][]string{}, blocked: map[string][]roleRow{}, taken: map[string][]string{}}
+	a := &account{trustedBy: map[string][]string{}, principals: map[string]principal{}, assumes: map[string][]string{}, blocked: map[string][]roleRow{}, taken: map[string][]string{}, inUse: map[string]bool{}}
 	for _, p := range principals {
 		a.principals[p.arn] = p
+		a.inUse[nameKey(p.arn)] = true
 		switch p.kind {
 		case "user":
 			a.users = append(a.users, p.arn)

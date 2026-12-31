@@ -480,6 +480,7 @@
           }
         },
         "latent": {
+          "description": "What the statement can reach that isn't in targets: any resource of a type of which none is in the snapshot, or a user, role or group that doesn't exist yet and that the principal can create.",
           "type": "string",
           "minLength": 1
         },
@@ -509,7 +510,7 @@
           }
         },
         "permission_delta": {
-          "description": "What the targets in granted_by give that the principal doesn't have: what they are allowed and why it is more, a role they can assume, or how the principal can raise them or remove what blocks them. On any path: how the principal can first remove its own Deny or permissions boundary, if the path is open only then.",
+          "description": "What the targets in granted_by give that the principal doesn't have: what they are allowed and why it is more, a role they can assume, or how the principal can raise them or remove what blocks them. On any path: how a target that doesn't exist yet is made, and how the principal can first remove its own Deny or permissions boundary, if the path is open only then.",
           "type": "array",
           "minItems": 1,
           "items": {

@@ -26,7 +26,11 @@ type Path struct {
 	Compare bool `json:"compare,omitempty"`
 	// The path changes a role: one that the principal can't come to act as
 	// doesn't count.
-	Usable  bool   `json:"usable,omitempty"`
+	Usable bool `json:"usable,omitempty"`
+	// The action that makes a new target for the path. Without it the path has
+	// none: a new user has no password to change, and who creates a role writes
+	// its trust policy anyway.
+	Create  string `json:"create,omitempty"`
 	Field   string `json:"field"`
 	Control string `json:"control"`
 	Also    *Also  `json:"also,omitempty"`
