@@ -92,6 +92,11 @@ func TestReaches(t *testing.T) {
 		{"key: deletes, but a Deny covers every resource", []string{can(key, u+"bob")}, []setup{bob(can("s3:DeleteBucket "+logs, "*"), cannot("s3:DeleteBucket", "*"))}, map[string]string{"create_access_key": "limited"}},
 		{"key: only detaches an organization policy", []string{can(key, u+"bob")}, []setup{bob(can("organizations:DetachPolicy", "*"))}, map[string]string{"create_access_key": "sensitive"}},
 		{"key: only removes a backup lock", []string{can(key, u+"bob")}, []setup{bob(can("backup:DeleteBackupVaultLockConfiguration", "*"))}, map[string]string{"create_access_key": "sensitive"}},
+		{"key: only turns off MFA, opens or attaches a security group and changes an API", []string{can(key, u+"bob")}, []setup{bob(can("iam:DeactivateMFADevice ec2:AuthorizeSecurityGroupIngress ec2:ModifySecurityGroupRules ec2:ModifyNetworkInterfaceAttribute elasticloadbalancing:SetSecurityGroups apigateway:PATCH apigateway:PUT", "*"))}, map[string]string{"create_access_key": "limited"}},
+		{"key: attaches a security group or turns off the protection from termination", []string{can(key, u+"bob")}, []setup{bob(can("ec2:ModifyInstanceAttribute", "*"))}, map[string]string{"create_access_key": "sensitive"}},
+		{"key: only reads vectors", []string{can(key, u+"bob")}, []setup{bob(can("s3vectors:GetVectors", "*"))}, map[string]string{"create_access_key": "sensitive"}},
+		{"key: only queries vectors", []string{can(key, u+"bob")}, []setup{bob(can("s3vectors:QueryVectors", "*"))}, map[string]string{"create_access_key": "sensitive"}},
+		{"key: only mounts a file system of S3 Files", []string{can(key, u+"bob")}, []setup{bob(can("s3files:ClientMount", "*"))}, map[string]string{"create_access_key": "sensitive"}},
 		{"key: only deletes a route", []string{can(key, u+"bob")}, []setup{bob(can("ec2:DeleteRoute", "*"))}, map[string]string{"create_access_key": "limited"}},
 		{"key: removes a guard, but a Deny covers every resource", []string{can(key, u+"bob")}, []setup{bob(can("s3:PutBucketVersioning "+logs, "*"), cannot("s3:PutBucketVersioning", "*"))}, map[string]string{"create_access_key": "limited"}},
 		{"key: only writes data", []string{can(key, u+"bob")}, []setup{bob(can("s3:PutObject dynamodb:PutItem", "*"))}, map[string]string{"create_access_key": "limited"}},
@@ -318,7 +323,7 @@ func TestSensitiveActions(t *testing.T) {
 			t.Errorf("%s isn't there", action)
 		}
 	}
-	for _, action := range []string{"s3:PutObject", "dynamodb:PutItem", "ec2:DeleteRoute", "iam:DeleteUser", "iam:DeleteRole"} {
+	for _, action := range []string{"s3:PutObject", "dynamodb:PutItem", "ec2:DeleteRoute", "iam:DeleteUser", "iam:DeleteRole", "iam:DeactivateMFADevice", "ec2:AuthorizeSecurityGroupIngress", "apigateway:PATCH", "apigateway:PUT", "ec2:ModifyNetworkInterfaceAttribute"} {
 		if !out[action] {
 			t.Errorf("no reason why %s is left out", action)
 		}

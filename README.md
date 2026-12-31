@@ -276,6 +276,17 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
   - `reaches` can be too low for ordinary writes, such as `s3:PutObject` and
     `dynamodb:PutItem`: they are `limited`, but they can overwrite data.
     `dynamodb:BatchWriteItem` is `sensitive`, because it can also delete.
+  - `reaches` can be too low for four things that weaken a guard but that many users or
+    deploy roles may do, so they aren't `sensitive`: turning off an MFA device
+    (`iam:DeactivateMFADevice`, also of another user), opening a security group (such as
+    `ec2:AuthorizeSecurityGroupIngress` and `ec2:ModifySecurityGroupRules`), attaching
+    another one (such as `ec2:ModifyNetworkInterfaceAttribute` and
+    `elasticloadbalancing:SetSecurityGroups`), and changing an API (`apigateway:PATCH` and
+    `apigateway:PUT`), which can also turn off its log or its authorizer.
+  - A server with AWS's policy for the CloudWatch agent (`CloudWatchAgentServerPolicy`) is
+    `sensitive`: `logs:PutRetentionPolicy` on `*` can make every log in the account expire.
+    Its `ssm:GetParameter` would be enough too, although it only covers parameters whose
+    name starts with `AmazonCloudWatch-`.
   - `limited` can be too low for services that weren't gone through for actions that destroy
     or remove a guard. `not_gone_through` in `iam/sensitive.json` names all 288 of them by
     prefix. The larger ones are App Mesh, AppConfig, AppFlow, Athena, Bedrock AgentCore,
