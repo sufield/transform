@@ -28,16 +28,18 @@ var sensitiveJSON []byte
 
 // sensitiveList is sensitive.json.
 type sensitiveList struct {
-	Actions, Opens map[string]string
-	On             map[string][]string
-	all            []string // those that read and then those that open, sorted
+	Actions, Opens, Destroys map[string]string
+	On                       map[string][]string
+	data                     []string // those that read and then those that open, sorted
+	all                      []string // also those that destroy
 }
 
 var sensitiveActions = sync.OnceValue(func() (list sensitiveList) {
 	if err := json.Unmarshal(sensitiveJSON, &list); err != nil {
 		panic(err) // it is embedded, and a test reads it
 	}
-	list.all = slices.Concat(slices.Sorted(maps.Keys(list.Actions)), slices.Sorted(maps.Keys(list.Opens)))
+	list.data = slices.Concat(slices.Sorted(maps.Keys(list.Actions)), slices.Sorted(maps.Keys(list.Opens)))
+	list.all = slices.Concat(list.data, slices.Sorted(maps.Keys(list.Destroys)))
 	return list
 })
 
@@ -375,7 +377,7 @@ func (a *sureAccount) storedData(p principal, target string, path Path, targets 
 // open stored data on a resource that the action has and that nothing blocks.
 func (a *account) data(all []principal) string {
 	list := sensitiveActions()
-	for _, action := range list.all {
+	for _, action := range list.data {
 		for _, q := range all {
 			if !names(q, action) {
 				continue
