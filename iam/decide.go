@@ -18,7 +18,7 @@ var dateKeys = map[string]bool{"aws:tokenissuetime": true, "aws:currenttime": tr
 // applies decides a statement's Condition against the capture time. It
 // returns false when a decidable condition cannot hold, and the keys it
 // cannot decide ("op:key"), which keep the statement in force.
-func applies(s statement, now time.Time) (bool, []string) {
+func applies(s statement, now clock) (bool, []string) {
 	var undecided []string
 	for op, body := range s.Condition {
 		var byKey map[string]json.RawMessage
@@ -40,7 +40,7 @@ func applies(s statement, now time.Time) (bool, []string) {
 }
 
 // decideDate handles Date* operators on dateKeys; several values are ORed.
-func decideDate(op, key string, raw json.RawMessage, now time.Time) (holds, decided bool) {
+func decideDate(op, key string, raw json.RawMessage, now clock) (holds, decided bool) {
 	if !dateKeys[strings.ToLower(key)] {
 		return false, false
 	}
@@ -72,7 +72,7 @@ func decideDate(op, key string, raw json.RawMessage, now time.Time) (holds, deci
 // denied reports whether an explicit Deny in p's policies or its boundary
 // blocks action on resource. A Deny whose condition or policy variable the
 // snapshot cannot settle does not block; it comes back as "Deny op:key".
-func denied(p principal, action, resource string, now time.Time) (bool, []string) {
+func denied(p principal, action, resource string, now clock) (bool, []string) {
 	var undecided []string
 	docs := make([]document, 0, len(p.policies)+1)
 	for _, pol := range p.policies {
@@ -86,6 +86,7 @@ func denied(p principal, action, resource string, now time.Time) (bool, []string
 			if s.Effect != effectDeny {
 				continue
 			}
+			now.spend(weight(s))
 			if _, ok := s.Allows(action); !ok {
 				continue
 			}
@@ -109,7 +110,7 @@ func denied(p principal, action, resource string, now time.Time) (bool, []string
 // boundaryAllows reports whether p's permissions boundary, if any, allows
 // action on resource. A boundary statement with undecided conditions or
 // variables counts as allowing, so a gap never reads as safe.
-func boundaryAllows(p principal, action, resource string, now time.Time) bool {
+func boundaryAllows(p principal, action, resource string, now clock) bool {
 	if p.boundary == nil {
 		return true
 	}
@@ -117,6 +118,7 @@ func boundaryAllows(p principal, action, resource string, now time.Time) bool {
 		if s.Effect != effectAllow {
 			continue
 		}
+		now.spend(weight(s))
 		if _, ok := s.Allows(action); !ok {
 			continue
 		}
@@ -131,7 +133,7 @@ func boundaryAllows(p principal, action, resource string, now time.Time) bool {
 }
 
 // permitted combines Deny and the boundary for one action on one resource.
-func permitted(p principal, action, resource string, now time.Time) (bool, []string) {
+func permitted(p principal, action, resource string, now clock) (bool, []string) {
 	blocked, undecided := denied(p, action, resource, now)
 	if blocked || !boundaryAllows(p, action, resource, now) {
 		return false, nil
@@ -142,7 +144,7 @@ func permitted(p principal, action, resource string, now time.Time) (bool, []str
 // isAdmin: an unconditional Allow of every action on every resource, with no
 // Deny anywhere and no boundary that narrows it. Such principals are listed
 // as admins (identity.policies.has_admin_access), not as escalating.
-func isAdmin(p principal, now time.Time) bool {
+func isAdmin(p principal, now clock) bool {
 	full := func(d document) bool {
 		for _, s := range d.Statement {
 			if s.Effect == effectAllow && slices.Contains(s.Action, "*") && slices.Contains(s.Resource, "*") {

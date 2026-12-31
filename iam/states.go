@@ -40,6 +40,10 @@ type state struct {
 // unblock knows for a target, and writing a policy anew. With every, also the
 // versions of its other policies.
 func changesOf(t principal, every bool) []change {
+	switches := func(arn string) bool { return every && len(t.ownPolicies[arn]) > 1 }
+	if t.boundary == nil && !slices.ContainsFunc(t.policies, func(pol policy) bool { return hasDeny(pol.Doc) || switches(pol.Source) }) {
+		return nil // as for most
+	}
 	var out []change
 	const itsDeny, itsBoundary = " its own Deny", " its own permissions boundary"
 	add := func(to int, action, resource, does string, units ...int) {
@@ -94,7 +98,7 @@ func changesOf(t principal, every bool) []change {
 		if arn == t.boundaryARN {
 			units = append(slices.Clone(units), boundary)
 		}
-		if every || denies[arn] || arn == t.boundaryARN {
+		if switches(arn) || denies[arn] || arn == t.boundaryARN {
 			versions(arn, t.ownPolicies[arn], units)
 		}
 	}

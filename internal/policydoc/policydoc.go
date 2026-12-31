@@ -174,7 +174,7 @@ func (s Statement) Allows(action string) (match string, ok bool) {
 		if !ActionMatches(pat, action) {
 			continue
 		}
-		if strings.ToLower(pat) != strings.ToLower(action) {
+		if !strings.EqualFold(pat, action) {
 			return "wildcard", true
 		}
 		match = "named"
@@ -201,7 +201,14 @@ func StatementID(st Statement, i int) string {
 // ActionMatches compares an IAM action pattern (with * and ?) to an action.
 // Actions are case-insensitive.
 func ActionMatches(pattern, action string) bool {
-	return Glob(strings.ToLower(pattern), strings.ToLower(action))
+	return match(pattern, action, lower)
+}
+
+func lower(c byte) byte {
+	if 'A' <= c && c <= 'Z' {
+		c += 'a' - 'A'
+	}
+	return c
 }
 
 // AnyRun in Glob's text stands for any run of characters: only a * matches it.
@@ -209,11 +216,16 @@ const AnyRun = "\x03"
 
 // Glob matches * (any run, including empty) and ? (one character).
 func Glob(p, s string) bool {
+	return match(p, s, func(c byte) byte { return c })
+}
+
+// match is Glob for texts as read has them.
+func match(p, s string, read func(byte) byte) bool {
 	star, mark := -1, 0
 	i, j := 0, 0
 	for j < len(s) {
 		switch {
-		case i < len(p) && (p[i] == '?' && s[j] != AnyRun[0] || p[i] == s[j]):
+		case i < len(p) && (p[i] == '?' && s[j] != AnyRun[0] || read(p[i]) == read(s[j])):
 			i++
 			j++
 		case i < len(p) && p[i] == '*':

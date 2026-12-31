@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"slices"
 	"sync"
-	"time"
 )
 
 // ownState is a principal without some of its own blocks, which it can remove
@@ -53,64 +52,78 @@ func (a *account) ownStates(p principal) []ownState {
 // and permission_delta: what they give and, if the path isn't open as captured,
 // the removals that open it. An action that a state allows still counts after the
 // next removal: the principal has done it by then.
-func (a *account) open(own []ownState, target string, path Path) (grants []Grant, delta []string) {
+//
+// If the search reaches the bound, the path is open and the evidence says so, with
+// what was found before.
+func (a *account) open(p principal, own []ownState, target string, path Path) (grants []Grant, delta []string) {
 	var created []Grant
-	made := make([]bool, len(own))                                           // by state: it has a new target, or had one before
-	reached, found := make([][]string, len(own)), make([][]string, len(own)) // by state; "" is a grant without a target
-	for i, s := range own {
-		if g := a.grants(s, target, path, nil); len(g) > 0 {
-			if reached[i] = targetSet(g); reached[i] == nil {
-				reached[i] = []string{""}
+	done := own != nil && a.within(func() {
+		made := make([]bool, len(own))                                           // by state: it has a new target, or had one before
+		reached, found := make([][]string, len(own)), make([][]string, len(own)) // by state; "" is a grant without a target
+		for i, s := range own {
+			if g := a.grants(s, target, path, nil); len(g) > 0 {
+				if reached[i] = targetSet(g); reached[i] == nil {
+					reached[i] = []string{""}
+				}
+			}
+			way := append(slices.Clip(s.before), i)
+			if made[i] = slices.ContainsFunc(s.before, func(j int) bool { return made[j] }); path.Create != "" && !made[i] {
+				g, how := a.openNew(s, own, way, path)
+				if made[i] = g != nil; made[i] {
+					created = mergeGrants(created, g)
+					delta = slices.Concat(delta, s.ways, how)
+				}
+			}
+			for _, j := range way {
+				found[i] = union(found[i], reached[j])
+			}
+			a.now.spend(len(way) * len(found[i]))
+			found[i] = slices.DeleteFunc(found[i], func(t string) bool {
+				return slices.ContainsFunc(s.before, func(j int) bool { _, ok := slices.BinarySearch(found[j], t); return ok }) ||
+					path.Compare && len(s.gives(t)) == 0 || path.Usable && t != "" && s.acts()[t] == nil
+			})
+			fresh := found[i] // not open before
+			if len(fresh) == 0 {
+				continue
+			}
+			for _, j := range way {
+				grants = mergeGrants(grants, a.grants(own[j], target, path, fresh))
+			}
+			delta = append(delta, s.ways...)
+			if path.Compare {
+				for _, t := range fresh {
+					delta = append(delta, s.gives(t)...)
+				}
 			}
 		}
-		way := append(slices.Clip(s.before), i)
-		if made[i] = slices.ContainsFunc(s.before, func(j int) bool { return made[j] }); path.Create != "" && !made[i] {
-			g, how := a.openNew(s, own, way, path)
-			if made[i] = g != nil; made[i] {
-				created = mergeGrants(created, g)
-				delta = slices.Concat(delta, s.ways, how)
-			}
-		}
-		for _, j := range way {
-			found[i] = union(found[i], reached[j])
-		}
-		found[i] = slices.DeleteFunc(found[i], func(t string) bool {
-			return slices.ContainsFunc(s.before, func(j int) bool { return slices.Contains(found[j], t) }) ||
-				path.Compare && len(s.gives(t)) == 0 || path.Usable && t != "" && s.acts()[t] == nil
-		})
-		fresh := found[i] // not open before
-		if len(fresh) == 0 {
-			continue
-		}
-		for _, j := range way {
-			grants = mergeGrants(grants, a.grants(own[j], target, path, fresh))
-		}
-		delta = append(delta, s.ways...)
-		if path.Compare {
-			for _, t := range fresh {
-				delta = append(delta, s.gives(t)...)
-			}
-		}
-	}
+	})
 	if created != nil { // the latent form says that none exists: the new one says it better
 		grants = slices.DeleteFunc(grants, func(g Grant) bool { return g.Latent != "" })
 	}
-	return mergeGrants(grants, created), union(delta, nil)
+	grants = mergeGrants(grants, created)
+	if !done {
+		grants = settle(grants, a.unsettled(p, own, target, path))
+	}
+	return grants, union(delta, nil)
 }
 
 // grants returns the grants of a path in one state, with only these targets if
 // there are any.
 func (a *account) grants(s ownState, target string, path Path, only []string) []Grant {
-	left := func(t string) bool { return only != nil && !slices.Contains(only, t) }
+	left := func(t string) bool { _, ok := slices.BinarySearch(only, t); return only != nil && !ok }
 	if target == "trusting_role" {
 		grants := slices.DeleteFunc(assumeRole(s.principal, a), func(g Grant) bool { return left(g.Targets[0]) })
 		if s.ways != nil {
 			may := targetSet(grants)
-			grants = slices.DeleteFunc(assumeRole(s.shown, a), func(g Grant) bool { return !slices.Contains(may, g.Targets[0]) })
+			grants = slices.DeleteFunc(assumeRole(s.shown, a), func(g Grant) bool { _, ok := slices.BinarySearch(may, g.Targets[0]); return !ok })
 		}
 		return grants
 	}
+	if slices.ContainsFunc(path.Actions, func(action string) bool { return !names(s.principal, action) }) {
+		return nil // as for most
+	}
 	candidates := slices.Clone(resolvers[target](a, s.principal, path))
+	a.now.spend(len(candidates))
 	check, probe := latentCheck(a.id, target, path, s.principal)
 	if path.Compare || len(candidates) > 0 || target == "role" && len(a.roles) > 0 { // it has roles, although AWS protects them all
 		check = nil
@@ -121,7 +134,7 @@ func (a *account) grants(s ownState, target string, path Path, only []string) []
 
 // evaluate is evaluate for the principal in this state, with the statements as
 // captured.
-func (s ownState) evaluate(actions, candidates []string, latent func(statement) (string, []string), probe string, sameTarget bool, now time.Time) []Grant {
+func (s ownState) evaluate(actions, candidates []string, latent func(statement) (string, []string), probe string, sameTarget bool, now clock) []Grant {
 	grants := evaluate(s.principal, actions, candidates, latent, probe, sameTarget, now)
 	if s.ways != nil && len(grants) > 0 {
 		grants = evaluate(s.shown, actions, targetSet(grants), latent, probe, sameTarget, now)

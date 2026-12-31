@@ -980,10 +980,28 @@ func TestAgainstBruteForce(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
+					// With too few steps a path is still open, and says so. What it
+					// names is still true.
+					few := transformed(t, db, 1<<(4+seed/shards%16))
 					for i, h := range w.holders {
 						want := all[i]
 						for _, field := range checked {
 							slices.Sort(want[field])
+							got := targets(t, few, h.arn, field)
+							if newTargets(few, h.arn, field) != nil {
+								got = append(got, "new")
+							}
+							unsettled := slices.ContainsFunc(few.Evidence(h.arn, field), func(g Grant) bool { return strings.Contains(g.Latent, notWorkedOut) })
+							if !unsettled && !slices.Equal(got, want[field]) || slices.ContainsFunc(got, func(t string) bool { return !slices.Contains(want[field], t) }) {
+								t.Fatalf("seed %d: %s %s: %q with too few steps (unsettled: %t), brute force says %q\n%s", seed, h.arn, field, got, unsettled, want[field], w)
+							}
+							if unsettled {
+								mu.Lock()
+								count["unsettled"]++
+								mu.Unlock()
+							}
+						}
+						for _, field := range checked {
 							got := targets(t, s, h.arn, field)
 							if names := newTargets(s, h.arn, field); names != nil {
 								got = append(got, "new")
@@ -1014,7 +1032,7 @@ func TestAgainstBruteForce(t *testing.T) {
 		t.Errorf("%d of %d accounts were too big", n, worlds)
 	}
 	t.Logf("open targets: %v", count)
-	for _, name := range append(checked, "removal", "new") {
+	for _, name := range append(checked, "removal", "new", "unsettled") {
 		if !t.Failed() && count[name] < worlds/20 {
 			t.Errorf("%s: only %d targets", name, count[name])
 		}

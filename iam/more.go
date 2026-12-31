@@ -5,7 +5,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/sufield/transform/internal/policydoc"
 )
@@ -75,7 +74,9 @@ func gives(own []principal, a *account) func(target string) []string {
 		var out []string
 		// A group assumes no role: that its members may is in what it allows.
 		for next := []string{from}; len(next) > 0; next = next[1:] {
-			for _, role := range slices.Concat(a.canAssume(next[0]), slices.Sorted(maps.Keys(opened(next[0])))) {
+			roles := slices.Concat(a.canAssume(next[0]), slices.Sorted(maps.Keys(opened(next[0]))))
+			a.now.spend(1 + len(roles))
+			for _, role := range roles {
 				if !seen[role] {
 					seen[role] = true
 					out = append(out, role)
@@ -142,7 +143,9 @@ func (a *account) blockedRoles(arn string) []roleRow {
 		t.boundary, t.policies = nil, []policy{{Doc: allows}}
 		could, can := targetSet(assumeRole(t, a)), a.canAssume(arn)
 		for _, r := range a.roleTrust {
-			if slices.Contains(could, r.arn) && !slices.Contains(can, r.arn) {
+			a.now.spend(1)
+			_, before := slices.BinarySearch(can, r.arn)
+			if _, then := slices.BinarySearch(could, r.arn); then && !before {
 				out = append(out, r)
 			}
 		}
@@ -163,12 +166,14 @@ func (a *account) canAssume(arn string) []string {
 
 // allowsMore lists what t may do and p may not, and why. Only what t's policies
 // allow counts, inside its boundary and without what its own Deny blocks.
-func allowsMore(p, t principal, now time.Time) []string {
+func allowsMore(p, t principal, now clock) []string {
+	now.spend(weigh(p, t))
 	mine, limit := settled(p, now)
 	theirs, theirLimit := settled(t, now)
 	denies := accesses(mine, p, effectDeny)
 	reasons := map[string]string{} // the first one of each access: a Deny says more than a missing Allow
 	for _, whole := range accesses(theirs, t, effectAllow) {
+		now.spend(1 + len(denies) + len(mine.Statement) + len(theirs.Statement) + len(limit.Statement) + len(theirLimit.Statement))
 		add := func(part access, reason string) {
 			name := describe(whole.action.narrowest(part.action), whole.resource.narrowest(part.resource), whole.from)
 			if reasons[name] == "" {
@@ -214,7 +219,7 @@ func allowsMore(p, t principal, now time.Time) []string {
 // settled returns the statements of all of p's policies, with every Deny of
 // its boundary, and those of its boundary. A Condition that the capture time
 // decides is gone, with the statement if it can't hold.
-func settled(p principal, now time.Time) (policies, boundary document) {
+func settled(p principal, now clock) (policies, boundary document) {
 	settle := func(in []statement) (out []statement) {
 		for _, s := range in {
 			ok, undecided := applies(s, now)
@@ -246,12 +251,12 @@ func settled(p principal, now time.Time) (policies, boundary document) {
 var kinds = map[string]string{"user": "User", "role": "Role", "group": "Group"}
 
 // may reports whether p may do action, which changes resource, on it.
-func may(p principal, action, resource string, now time.Time) bool {
+func may(p principal, action, resource string, now clock) bool {
 	return !protected(resource) && evaluate(p, []string{action}, []string{resource}, nil, "", false, now) != nil
 }
 
 // anyMay reports whether one of these may.
-func anyMay(all []principal, action, resource string, now time.Time) bool {
+func anyMay(all []principal, action, resource string, now clock) bool {
 	return slices.ContainsFunc(all, func(q principal) bool { return may(q, action, resource, now) })
 }
 

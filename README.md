@@ -214,6 +214,15 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
   - Whether the principal can use a role that trusts a service which no path uses: it counts
     if the principal may pass it (`iam:PassRole`). A role that trusts only an identity
     provider doesn't count.
+  - The search in one account is limited to 60 million steps (`iam/bound.go`), a few
+    seconds. A path that reaches the limit counts as open, and `latent` says `not worked out
+    fully, so it counts as open`. `targets` then has what was found before, which is true but
+    may not be all. Only a path that is surely closed without a search stays closed: the
+    principal has no `Allow` for one of its actions, or a block that it can't remove covers
+    every resource. Half of the steps are shared equally between the users and roles, so one
+    of them can't take all. The limit counts steps and not time, so the same snapshot always
+    gives the same observation. An account of 200 users, 300 roles, 20 groups and 50
+    policies, a third of whose users can change others, takes 40 million.
   - Above 200 ways to combine the removals of one principal, it counts as if all blocks
     were gone and each `Allow` stayed. Above 32 mixes of groups that a user could be put
     in, that user counts as able to do everything that its blocks allow. If 5000

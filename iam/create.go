@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 )
 
 // need is one thing that must be allowed on the ARN of a new user, role or
@@ -18,7 +17,7 @@ type need struct {
 	actions []string
 }
 
-func (n need) met(arn string, now time.Time) bool {
+func (n need) met(arn string, now clock) bool {
 	return slices.ContainsFunc(n.actions, func(action string) bool { return anyMay(n.who, action, arn, now) })
 }
 
@@ -29,9 +28,10 @@ func raise(who []principal, kind string) need {
 
 // creators are the ones of who that have an Allow for iam:Create<kind>, with the
 // Conditions of that call decided as far as they can be.
-func creators(who []principal, kind string) need {
+func (a *account) creators(who []principal, kind string) need {
 	action := "iam:Create" + kinds[kind]
 	n := need{actions: []string{action}}
+	a.now.spend(weigh(who...))
 	for _, p := range who {
 		if names(p, action) {
 			n.who = append(n.who, withoutAbsentKeys(p, action))
@@ -142,6 +142,7 @@ func (a *account) newName(kind string, free func(arn string) bool, needs ...need
 	place := map[string]int{}
 	allows := make([]map[int]bool, len(needs)) // the patterns of each need's Allows; nil: a NotResource, which has no end
 	for i, n := range needs {
+		a.now.spend(weigh(n.who...))
 		allows[i] = map[int]bool{}
 		any := false
 		for _, p := range n.who {
@@ -226,6 +227,7 @@ func (a *account) newName(kind string, free func(arn string) bool, needs ...need
 	seen := map[string]bool{}
 	for next := []start{first}; len(next) > 0; next = next[1:] {
 		here := next[0]
+		a.now.spend(1 + len(patterns) + len(here.spots))
 		var chars []byte
 		for _, s := range here.spots {
 			if s.at < len(patterns[s.pattern]) {
@@ -444,7 +446,7 @@ func (a *account) make(s ownState, kind string, needs ...need) made {
 			all = append(all, x.who...)
 		}
 		for _, x := range actors {
-			c := creators(x.who, kind)
+			c := a.creators(x.who, kind)
 			arn := a.newName(kind, a.freeFor(all), append(slices.Clip(needs), c)...)
 			if arn == "" {
 				continue

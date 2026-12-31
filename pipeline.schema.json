@@ -480,7 +480,7 @@
           }
         },
         "latent": {
-          "description": "What the statement can reach that isn't in targets: any resource of a type of which none is in the snapshot, or a user, role or group that doesn't exist yet and that the principal can create.",
+          "description": "What the statement can reach that isn't in targets: any resource of a type of which none is in the snapshot, or a user, role or group that doesn't exist yet and that the principal can create. It also says if the path was not worked out fully and counts as open for that reason.",
           "type": "string",
           "minLength": 1
         },

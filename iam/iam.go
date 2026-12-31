@@ -24,6 +24,7 @@ type Options struct {
 	Paths       []Path // nil: Paths()
 	ToolVersion string // the transform build, written as generated_by.tool_version; empty omits it
 	CollectedBy string // ARN of the credentials that collected the snapshot, written as generated_by.collected_by; empty omits it
+	steps       int    // for tests; 0: maxSteps
 }
 
 // Grant is why one escalation field is open: the statement that allows the
@@ -35,7 +36,7 @@ type Grant struct {
 	Statement           string   `json:"statement"`
 	Action              string   `json:"action"`
 	Targets             []string `json:"targets,omitempty"`
-	Latent              string   `json:"latent,omitempty"` // instead of Targets: covers every resource of a type, none exists yet, or one that the principal can create
+	Latent              string   `json:"latent,omitempty"` // instead of Targets: covers every resource of a type, none exists yet, or one that the principal can create; or the path was not worked out fully
 	UndecidedConditions []string `json:"undecided_conditions,omitempty"`
 	StatementIndex      int      `json:"-"` // the statement's position in the policy, from 0: two statements can share a Sid
 	Match               string   `json:"-"` // how the statement covers the action: "named", "wildcard" or "not_action"; see Statement.Allows
@@ -61,6 +62,7 @@ type Snapshot struct {
 	evidence    map[string]map[string][]Grant // asset ID -> field -> grants
 	admins      map[string]bool
 	documents   map[string]string // Grant.Policy -> the policy, decoded
+	left        int               // of the steps that the search may take
 }
 
 // principal is one user, role or group with everything SQL joined to it: the
@@ -89,7 +91,7 @@ type account struct {
 	users, roles, groups []string
 	roleTrust            []roleRow
 	trustedBy            map[string][]string // service principal, without China's .cn -> roles whose trust allows it
-	now                  time.Time           // capture time: decides date conditions
+	now                  clock               // capture time: decides date conditions
 	id                   string
 	principals           map[string]principal // users, roles and groups by ARN
 	assumes              map[string][]string  // see canAssume
@@ -98,6 +100,8 @@ type account struct {
 	arnOf                string               // the start of its users', roles' and groups' ARNs
 	inUse                map[string]string    // who has each name now: see nameKey
 	paths                []Path               // the embedded catalog
+	trustNames           map[string][]roleRow // who -> the roles whose trust policy names them
+	searches, share      int                  // see within: how many are left, and the steps that each has at least
 }
 
 // resolvers say which existing resources the path's first action must reach.
@@ -193,7 +197,7 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 	if err := bad.Err("input", inputContract); err != nil {
 		return nil, err // every bad row, not only the first
 	}
-	if acct.now, err = time.Parse(time.RFC3339, meta.CapturedAt); err != nil {
+	if acct.now.Time, err = time.Parse(time.RFC3339, meta.CapturedAt); err != nil {
 		return nil, fmt.Errorf("captured_at: %w", err)
 	}
 	acct.id, acct.paths = meta.AccountID, catalog
@@ -207,10 +211,21 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 			snap.documents["trust:"+r.arn] = r.trust.Text
 		}
 	}
+	fields := 0
+	for _, path := range paths {
+		fields++
+		if path.Also != nil && path.Also.Field != "" {
+			fields++
+		}
+	}
+	left := (len(acct.users) + len(acct.roles)) * (fields + 1) // one more for its own states
+	acct.bound(opt.steps, left)
 	for _, p := range principals {
 		if p.kind == "group" {
 			continue // a target, never an asset
 		}
+		acct.searches = left
+		left -= fields + 1
 		esc := map[string]any{}
 		admin := isAdmin(p, acct.now)
 		snap.admins[p.arn] = admin
@@ -219,7 +234,9 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 		}
 		var own []ownState
 		if !admin { // already admin: nothing to escalate to, every path is closed
-			own = acct.ownStates(p)
+			if !acct.within(func() { own = acct.ownStates(p) }) {
+				own = nil
+			}
 		}
 		set := func(field, target string, path Path, extra []string) error {
 			if resolvers[target] == nil && target != "trusting_role" {
@@ -227,7 +244,11 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 				// (indeterminate), so the gap must surface here instead
 				return outputError("%s: path %s (%s): no resolver for target %q", p.arn, path.PathfindingID, field, target)
 			}
-			grants, delta := acct.open(own, target, path)
+			var grants []Grant
+			var delta []string
+			if !admin {
+				grants, delta = acct.open(p, own, target, path)
+			}
 			f := map[string]any{"present": len(grants) > 0}
 			if before := snap.evidence[p.arn][field]; len(before) > 0 {
 				// two paths share a field (lambda-001, lambda-002) and an earlier one is open
@@ -277,6 +298,7 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 			}},
 		})
 	}
+	snap.left = acct.now.left
 	return snap, nil
 }
 
@@ -349,7 +371,9 @@ func assumeRole(p principal, a *account) []Grant {
 		}
 		var named, viaAccount []Grant
 		deny := false
+		a.now.spend(1)
 		for i, st := range trust.Statement {
+			a.now.spend(weight(st))
 			match, ok := st.Allows(action)
 			if !ok {
 				continue
@@ -375,6 +399,9 @@ func assumeRole(p principal, a *account) []Grant {
 				}
 			}
 		}
+		if named == nil && viaAccount == nil {
+			continue
+		}
 		blocked, denyUndecided := denied(p, action, role, a.now)
 		deny = deny || blocked
 		var identity []Grant
@@ -383,6 +410,7 @@ func assumeRole(p principal, a *account) []Grant {
 				if st.Effect != effectAllow {
 					continue
 				}
+				a.now.spend(weight(st))
 				match, ok := st.Allows(action)
 				if !ok {
 					continue
@@ -481,7 +509,7 @@ func couldReachType(pattern, prefix string) bool {
 // With sameTarget, every action must reach the same resource: each action's
 // candidates are the ones the previous action reached (iam-015: attach a
 // policy to a user and create that user's access key).
-func evaluate(p principal, actions []string, candidates []string, latent func(statement) (string, []string), probe string, sameTarget bool, now time.Time) []Grant {
+func evaluate(p principal, actions []string, candidates []string, latent func(statement) (string, []string), probe string, sameTarget bool, now clock) []Grant {
 	const anyResource = "\x00any" // only a "*"-like pattern reaches it
 	var out []Grant
 	for ai, action := range actions {
@@ -491,6 +519,7 @@ func evaluate(p principal, actions []string, candidates []string, latent func(st
 				if s.Effect != effectAllow {
 					continue
 				}
+				now.spend(weight(s))
 				match, ok := s.Allows(action)
 				if !ok {
 					continue
@@ -510,6 +539,7 @@ func evaluate(p principal, actions []string, candidates []string, latent func(st
 				}
 				if ai == 0 || sameTarget {
 					grant.reach = ai == 0
+					now.spend(len(candidates) * (1 + len(s.Resource) + len(s.NotResource)))
 					for _, t := range candidates {
 						if ok, variables := reach(s, p, t); ok && keep(t) {
 							grant.Targets = append(grant.Targets, t)
@@ -837,7 +867,7 @@ func loadPrincipals(ctx context.Context, db *sql.DB, source string, bad *transfo
 // loadAccount reads what the resolvers need beyond the principals. Each
 // query reads one table; nothing here combines tables.
 func loadAccount(ctx context.Context, db *sql.DB, principals []principal, bad *transform.Violations) (*account, error) {
-	a := &account{trustedBy: map[string][]string{}, principals: map[string]principal{}, assumes: map[string][]string{}, blocked: map[string][]roleRow{}, taken: map[string][]string{}, inUse: map[string]string{}}
+	a := &account{trustedBy: map[string][]string{}, principals: map[string]principal{}, assumes: map[string][]string{}, blocked: map[string][]roleRow{}, taken: map[string][]string{}, inUse: map[string]string{}, trustNames: map[string][]roleRow{}}
 	for _, p := range principals {
 		a.principals[p.arn] = p
 		a.inUse[nameKey(p.arn)] = p.arn
@@ -888,6 +918,11 @@ func loadAccount(ctx context.Context, db *sql.DB, principals []principal, bad *t
 			}
 			if _, ok := st.Allows("sts:AssumeRole"); !ok {
 				continue
+			}
+			for _, who := range st.Principal.AWS {
+				if strings.Contains(who, ":iam::") && !slices.ContainsFunc(a.trustNames[who], func(o roleRow) bool { return o.arn == r.arn }) {
+					a.trustNames[who] = append(a.trustNames[who], r)
+				}
 			}
 			for _, svc := range st.Principal.Service {
 				svc = strings.TrimSuffix(svc, ".cn") // China: ec2.amazonaws.com.cn is ec2.amazonaws.com
