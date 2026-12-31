@@ -16,6 +16,7 @@ import (
 func gives(p principal, a *account) func(target string) []string {
 	type answer struct{ why, freed []string } // freed: the part of why that p gets by removing a block
 	known := map[string]answer{}
+	can := func(action, resource string) bool { return may(p, action, resource, a.now) }
 	direct := func(arn string) answer {
 		got, ok := known[arn]
 		if !ok {
@@ -29,7 +30,7 @@ func gives(p principal, a *account) func(target string) []string {
 			for _, lines := range unblock(p, joined, t, a.now, allows) {
 				got.freed = append(got.freed, lines...)
 			}
-			got.why = slices.Concat(allows(joined), canRaise(p, t, a.now), got.freed)
+			got.why = slices.Concat(allows(joined), canRaise(can, t), got.freed)
 			known[arn] = got
 		}
 		return got
@@ -230,13 +231,13 @@ func may(p principal, action, resource string, now time.Time) bool {
 	return !protected(resource) && evaluate(p, []string{action}, []string{resource}, nil, "", false, now) != nil
 }
 
-// canRaise lists the ways p can add any permission to t itself: a policy for it
-// or for one of its groups, or a new version of a policy that it has. unblock
-// has what depends on the rest of t's policies.
-func canRaise(p, t principal, now time.Time) []string {
+// canRaise lists the ways to add any permission to t itself: a policy for it or
+// for one of its groups, or a new version of a policy that it has. unblock has
+// what depends on the rest of t's policies.
+func canRaise(may permits, t principal) []string {
 	var why []string
 	can := func(action, resource string) {
-		if may(p, action, resource, now) {
+		if may(action, resource) {
 			why = append(why, "the principal can "+action+" on "+resource)
 		}
 	}

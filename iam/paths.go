@@ -23,7 +23,10 @@ type Path struct {
 	SameTarget     bool   `json:"same_target,omitempty"` // every action must reach the same resource
 	// The path only uses what its target has: one that gives the principal no
 	// more access than its own doesn't count.
-	Compare bool   `json:"compare,omitempty"`
+	Compare bool `json:"compare,omitempty"`
+	// The path changes a role: one that the principal can't come to act as
+	// doesn't count.
+	Usable  bool   `json:"usable,omitempty"`
 	Field   string `json:"field"`
 	Control string `json:"control"`
 	Also    *Also  `json:"also,omitempty"`

@@ -128,8 +128,8 @@ func TestOwnPolicyDirectOrViaGroupCustomerManagedOnly(t *testing.T) {
 func TestRoleTargets(t *testing.T) {
 	db := newDB(t)
 	pol := managed(t, db, "p9", allow("iam:AttachRolePolicy", "*"))
-	r := role(t, db, "target")
 	u := user(t, db, "u", pol)
+	r := serviceRole(t, db, "target", trustAWS(u))
 	if got := targets(t, run(t, db), u, "attach_role_policy"); !slices.Equal(got, []string{r}) {
 		t.Errorf("targets = %v, want %s", got, r)
 	}

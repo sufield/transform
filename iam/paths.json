@@ -83,6 +83,7 @@
       "iam:AttachRolePolicy"
     ],
     "target": "role",
+    "usable": true,
     "field": "attach_role_policy",
     "control": "CTL.IAM.ESCALATE.ATTACHROLEPOLICY.001",
     "also": {
@@ -128,6 +129,7 @@
       "iam:PutRolePolicy"
     ],
     "target": "role",
+    "usable": true,
     "field": "put_role_policy",
     "control": "CTL.IAM.ESCALATE.PUTROLEPOLICY.001",
     "also": {

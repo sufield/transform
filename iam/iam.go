@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sufield/transform"
@@ -94,6 +95,8 @@ type account struct {
 	principals           map[string]principal // users, roles and groups by ARN
 	assumes              map[string][]string  // see canAssume
 	blocked              map[string][]roleRow // see blockedRoles
+	taken                map[string][]string  // see takes
+	paths                []Path               // the embedded catalog
 }
 
 // resolvers say which existing resources the path's first action must reach.
@@ -169,11 +172,13 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 	if err != nil {
 		return nil, err
 	}
+	catalog, err := Paths()
+	if err != nil {
+		return nil, fmt.Errorf("path catalog: %w", err)
+	}
 	paths := opt.Paths
 	if paths == nil {
-		if paths, err = Paths(); err != nil {
-			return nil, fmt.Errorf("path catalog: %w", err)
-		}
+		paths = catalog
 	}
 	var bad transform.Violations
 	principals, err := loadPrincipals(ctx, db, meta.Source, &bad)
@@ -190,7 +195,7 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 	if acct.now, err = time.Parse(time.RFC3339, meta.CapturedAt); err != nil {
 		return nil, fmt.Errorf("captured_at: %w", err)
 	}
-	acct.id = meta.AccountID
+	acct.id, acct.paths = meta.AccountID, catalog
 	snap := &Snapshot{CapturedAt: meta.CapturedAt, AccountID: meta.AccountID, ToolVersion: opt.ToolVersion, CollectedBy: opt.CollectedBy, paths: opt.Paths, source: meta.Source,
 		evidence: map[string]map[string][]Grant{}, admins: map[string]bool{}, documents: map[string]string{}}
 	for _, r := range acct.roleTrust {
@@ -203,6 +208,7 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 			continue // a target, never an asset
 		}
 		more := gives(p, acct)
+		uses := sync.OnceValue(func() map[string][]principal { return acct.actsAs([]principal{p}) })
 		esc := map[string]any{}
 		admin := isAdmin(p, acct.now)
 		snap.admins[p.arn] = admin
@@ -225,10 +231,12 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 				if target == "role" && len(acct.roles) > 0 {
 					check = nil // it has roles, although AWS protects them all
 				}
-				if path.Compare {
+				if path.Compare || path.Usable && check == nil {
 					check = nil
 					reached := targetSet(evaluate(p, path.Actions, candidates, nil, "", path.SameTarget, acct.now))
-					candidates = slices.DeleteFunc(reached, func(t string) bool { return len(more(t)) == 0 })
+					candidates = slices.DeleteFunc(reached, func(t string) bool {
+						return path.Compare && len(more(t)) == 0 || path.Usable && uses()[t] == nil
+					})
 				}
 				grants = evaluate(p, path.Actions, candidates, check, probe, path.SameTarget, acct.now)
 			default:
@@ -849,7 +857,7 @@ func loadPrincipals(ctx context.Context, db *sql.DB, source string, bad *transfo
 // loadAccount reads what the resolvers need beyond the principals. Each
 // query reads one table; nothing here combines tables.
 func loadAccount(ctx context.Context, db *sql.DB, principals []principal, bad *transform.Violations) (*account, error) {
-	a := &account{trustedBy: map[string][]string{}, principals: map[string]principal{}, assumes: map[string][]string{}, blocked: map[string][]roleRow{}}
+	a := &account{trustedBy: map[string][]string{}, principals: map[string]principal{}, assumes: map[string][]string{}, blocked: map[string][]roleRow{}, taken: map[string][]string{}}
 	for _, p := range principals {
 		a.principals[p.arn] = p
 		switch p.kind {
