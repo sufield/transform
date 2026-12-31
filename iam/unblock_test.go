@@ -190,16 +190,6 @@ func TestRemovedDenyOnEveryPath(t *testing.T) {
 	}
 }
 
-// Who joins a group keeps its own Deny: it's not the group's.
-func TestOwnDenyStaysWhenJoining(t *testing.T) {
-	db := newDB(t)
-	u := user(t, db, "u", managed(t, db, "p", statement1("iam:AddUserToGroup", "iam:DetachUserPolicy")), managed(t, db, "deny", `{"Statement":[{"Effect":"Deny","Action":"s3:*","Resource":"*"}]}`))
-	group(t, db, "g", managed(t, db, "get", readObjects))
-	if g := run(t, db).Evidence(u, "add_user_to_group"); g != nil {
-		t.Errorf("grants %+v, want none", g)
-	}
-}
-
 // Four policies with five versions each make too many mixes to try. The last one
 // then counts as if it blocked nothing, although it does in every version.
 func TestTooManyVersionsCountAsMore(t *testing.T) {

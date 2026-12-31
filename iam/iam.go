@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/sufield/transform"
@@ -207,43 +206,23 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 		if p.kind == "group" {
 			continue // a target, never an asset
 		}
-		more := gives(p, acct)
-		uses := sync.OnceValue(func() map[string][]principal { return acct.actsAs([]principal{p}) })
 		esc := map[string]any{}
 		admin := isAdmin(p, acct.now)
 		snap.admins[p.arn] = admin
 		for _, pol := range p.policies {
 			snap.documents[pol.Source] = pol.Doc.Text
 		}
+		var own []ownState
+		if !admin { // already admin: nothing to escalate to, every path is closed
+			own = acct.ownStates(p)
+		}
 		set := func(field, target string, path Path, extra []string) error {
-			var grants []Grant
-			switch resolve, ok := resolvers[target]; {
-			case admin:
-				// already admin: nothing to escalate to, decided closed
-			case target == "trusting_role":
-				grants = assumeRole(p, acct)
-				if path.Compare {
-					grants = slices.DeleteFunc(grants, func(g Grant) bool { return len(more(g.Targets[0])) == 0 })
-				}
-			case ok:
-				candidates := resolve(acct, p, path)
-				check, probe := latentCheck(meta.AccountID, target, path, p)
-				if target == "role" && len(acct.roles) > 0 {
-					check = nil // it has roles, although AWS protects them all
-				}
-				if path.Compare || path.Usable && check == nil {
-					check = nil
-					reached := targetSet(evaluate(p, path.Actions, candidates, nil, "", path.SameTarget, acct.now))
-					candidates = slices.DeleteFunc(reached, func(t string) bool {
-						return path.Compare && len(more(t)) == 0 || path.Usable && uses()[t] == nil
-					})
-				}
-				grants = evaluate(p, path.Actions, candidates, check, probe, path.SameTarget, acct.now)
-			default:
+			if resolvers[target] == nil && target != "trusting_role" {
 				// never omit a path: Stave would report the field as missing data
 				// (indeterminate), so the gap must surface here instead
 				return outputError("%s: path %s (%s): no resolver for target %q", p.arn, path.PathfindingID, field, target)
 			}
+			grants, delta := acct.open(own, target, path)
 			f := map[string]any{"present": len(grants) > 0}
 			if before := snap.evidence[p.arn][field]; len(before) > 0 {
 				// two paths share a field (lambda-001, lambda-002) and an earlier one is open
@@ -255,13 +234,9 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 			}
 			if len(grants) > 0 {
 				f["granted_by"] = grants
-				if path.Compare {
-					var delta []string
-					for _, t := range targetSet(grants) {
-						delta = append(delta, more(t)...)
-					}
-					slices.Sort(delta)
-					f["permission_delta"] = slices.Compact(delta)
+				old, _ := f["permission_delta"].([]string)
+				if delta = union(old, delta); len(delta) > 0 {
+					f["permission_delta"] = delta
 				}
 				for _, name := range extra {
 					f[name] = extraField(name, target, grants)

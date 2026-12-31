@@ -88,6 +88,7 @@ func TestChangedRoleMustBeUsable(t *testing.T) {
 			group(t, db, "g", managed(t, db, "g", allow("sts:AssumeRole", "*")))
 		}, open: true},
 		{name: "group: harmless", trust: trustAWS(acct + "root"), mine: []string{stmt("iam:AddUserToGroup", "*")}, setup: func(t *testing.T, db *sql.DB) { group(t, db, "g", managed(t, db, "g", readObjects)) }},
+		{name: "group: u gives it the permission after it joined", trust: trustAWS(acct + "root"), mine: []string{stmt("iam:AddUserToGroup iam:PutGroupPolicy", "*")}, setup: func(t *testing.T, db *sql.DB) { group(t, db, "g") }, open: true},
 		{name: "two groups together", trust: trusts(`"lambda.amazonaws.com"`), mine: []string{stmt("iam:AddUserToGroup", "*")}, setup: func(t *testing.T, db *sql.DB) {
 			group(t, db, "g1", managed(t, db, "g1", statement1("lambda:CreateFunction", "lambda:InvokeFunction")))
 			group(t, db, "g2", managed(t, db, "g2", allow("iam:PassRole", "*")))

@@ -75,7 +75,9 @@ func TestVariables(t *testing.T) {
 						if use == "Deny" {
 							effect = use
 						}
-						tested := managed(t, db, "tested", doc(c.version, effect, family.action, element, acct+family.kind+"/"+c.pattern))
+						text := doc(c.version, effect, family.action, element, acct+family.kind+"/"+c.pattern)
+						tested := managed(t, db, "tested", text)
+						addVersion(t, db, tested, "v1", true, text) // the only one, so the caller can't switch it to get rid of its Deny
 						attached := []string{tested}
 						if use != "Allow" {
 							attached = []string{managed(t, db, "all", allow(family.action, "*"))}

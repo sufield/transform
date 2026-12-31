@@ -16,21 +16,23 @@ const maxJoins = 32
 // permits says whether someone may do action, which changes resource, on it.
 type permits func(action, resource string) bool
 
-// actsAs returns every user and role that a principal can come to act as, itself
-// too. own is what the principal was on the way to what it is now, the last one.
+// actsAs returns the users and roles that a principal can come to act as, itself
+// too, until it has every role that the account may change. own is what the
+// principal was on the way to what it is now, the last one.
 // Whoever it can act as helps with the next one: a key or password of a user, a
 // role that it assumes, passes to a service or changes the trust policy of, a
 // policy added, a block removed, a user put in a group.
 func (a *account) actsAs(own []principal) map[string][]principal {
 	p := own[len(own)-1]
 	as, order := map[string][]principal{p.arn: own}, []string{p.arn}
-	for before := 0; ; {
+	missing := func(role string) bool { return as[role] == nil && !protected(role) }
+	for before := 0; slices.ContainsFunc(a.roles, missing); {
 		var all, writers []principal
 		for _, arn := range order {
 			all = append(all, as[arn]...)
 		}
 		if len(all) == before {
-			return as
+			break
 		}
 		before = len(all)
 		for _, q := range all {
@@ -52,7 +54,7 @@ func (a *account) actsAs(own []principal) map[string][]principal {
 			continue
 		}
 		can := func(action, resource string) bool {
-			return slices.ContainsFunc(writers, func(q principal) bool { return may(q, action, resource, a.now) })
+			return anyMay(writers, action, resource, a.now)
 		}
 		joins := slices.DeleteFunc(slices.Clone(a.groups), func(g string) bool { return !can("iam:AddUserToGroup", g) })
 		for _, arn := range order {
@@ -62,36 +64,41 @@ func (a *account) actsAs(own []principal) map[string][]principal {
 			}
 			// What p can take off by itself makes another own state of it.
 			others := func(action, resource string) bool {
-				return can(action, resource) && !slices.ContainsFunc(own, func(q principal) bool { return may(q, action, resource, a.now) })
+				return can(action, resource) && !anyMay(own, action, resource, a.now)
 			}
 			as[arn] = slices.Concat(own, a.become(p, joins, can, others)[1:])
 		}
 	}
+	return as
 }
 
 // become returns t and what others can make of it: who adds policies to it or
-// puts it in groups, and who removes its blocks.
+// puts it in groups, and who removes its blocks. The more they may do, the longer
+// the list: actsAs relies on that.
 func (a *account) become(t principal, joins []string, add, remove permits) []principal {
 	from := []principal{t}
-	if len(canRaise(add, t)) > 0 {
-		from = append(from, withPolicy(t, everything))
-	} else if t.kind == "user" {
-		for _, g := range joins {
-			if slices.Contains(t.groups, g) {
-				continue
-			}
-			if len(from) >= maxJoins {
-				from = []principal{t, withPolicy(t, everything)}
-				break
-			}
-			for _, q := range from {
-				from = append(from, q.join(a.principals[g]))
-			}
+	for _, g := range joins {
+		if t.kind != "user" || slices.Contains(t.groups, g) {
+			continue
+		}
+		if len(from) >= maxJoins {
+			from = append(from, withPolicy(t, everything))
+			break
+		}
+		for _, q := range from {
+			from = append(from, q.join(a.principals[g]))
+		}
+	}
+	for _, q := range from {
+		if len(canRaise(add, q)) > 0 { // itself, or through a group that it is in by then
+			from = append(from, withPolicy(q, everything))
 		}
 	}
 	var out []principal
 	for _, q := range from {
-		out = append(out, states(q, true, func(_ principal, action, resource string) bool { return remove(action, resource) })...)
+		for _, s := range states(q, true, func(_ principal, action, resource string) bool { return remove(action, resource) }) {
+			out = append(out, s.principal)
+		}
 	}
 	return out
 }

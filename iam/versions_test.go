@@ -137,7 +137,10 @@ func TestBroaderVersion(t *testing.T) {
 				p := managed(t, db, "p", def)
 				addVersion(t, db, p, "v1", false, older)
 				addVersion(t, db, p, "v2", true, def)
-				attached := []string{p, managed(t, db, "set", setDefault), managed(t, db, "limit", `{"Statement":[{"Effect":"Deny","Action":"iam:CreatePolicyVersion","Resource":"*"}]}`)}
+				// The Deny covers its own removal, and has no other version.
+				limit := `{"Statement":[{"Effect":"Deny","Action":["iam:CreatePolicyVersion","iam:Detach*"],"Resource":"*"}]}`
+				attached := []string{p, managed(t, db, "set", setDefault), managed(t, db, "limit", limit)}
+				addVersion(t, db, attached[2], "v1", true, limit)
 				who := user
 				if c.role {
 					who = role

@@ -4,7 +4,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 )
 
 // theBoundary stands for a permissions boundary beside the indexes of policies.
@@ -24,14 +23,14 @@ type removal struct {
 // the boundary of t, or switches a version of a policy that t has, and the ways
 // to do that. q is who has t's access: t itself or, for a group, the user who
 // joins it, with t's policies as the last ones; the others stay as they are.
-func unblock(p, q, t principal, now time.Time, gain func(principal) []string) map[string][]string {
+func unblock(may permits, q, t principal, gain func(principal) []string) map[string][]string {
 	first := len(q.policies) - len(t.policies)
 	unit := map[string][]int{} // policy ARN -> where q has it
 	groups := map[string][]int{}
 	alone := map[int]bool{} // policies with a Deny that p can remove one by one
 	var ways []removal
 	add := func(action, resource, does string, units ...int) bool {
-		ok := may(p, action, resource, now)
+		ok := may(action, resource)
 		if ok {
 			ways = append(ways, removal{"the principal can " + action + " on " + resource + ", which " + does, units})
 		}
@@ -66,7 +65,7 @@ func unblock(p, q, t principal, now time.Time, gain func(principal) []string) ma
 	}
 	versions := map[string][]document{} // policy ARN -> the other versions that p can switch to
 	others := func(arn string, all []policyVersion) {
-		if len(all) > 1 && may(p, "iam:SetDefaultPolicyVersion", arn, now) {
+		if len(all) > 1 && may("iam:SetDefaultPolicyVersion", arn) {
 			for _, v := range all {
 				if !v.isDefault {
 					versions[arn] = append(versions[arn], v.doc)

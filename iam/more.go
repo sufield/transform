@@ -12,22 +12,41 @@ import (
 
 // gives returns a function that says why a user, role or group could give p
 // more access than p has: nothing if it can't. What can't be decided counts as
-// more, so a gap never reads as safe.
-func gives(p principal, a *account) func(target string) []string {
+// more, so a gap never reads as safe. own is p without the blocks that it can
+// remove, and what it was on the way there: first as captured, last as it is by
+// then. More access is more than p has as captured. can says what p may do in
+// any of them: a target that it changes before a removal stays changed.
+func gives(own []principal, a *account) func(target string) []string {
 	type answer struct{ why, freed []string } // freed: the part of why that p gets by removing a block
 	known := map[string]answer{}
-	can := func(action, resource string) bool { return may(p, action, resource, a.now) }
+	p, now := own[0], own[len(own)-1]
+	can := func(action, resource string) bool { return anyMay(own, action, resource, a.now) }
 	direct := func(arn string) answer {
 		got, ok := known[arn]
 		if !ok {
 			t := a.principals[arn]
 			joined := t
-			if t.kind == "group" && p.kind == "user" { // p keeps its policies, Deny and boundary
-				joined = p
-				joined.policies = slices.Concat(p.policies, t.policies)
-			}
 			allows := func(q principal) []string { return allowsMore(p, q, a.now) }
-			for _, lines := range unblock(p, joined, t, a.now, allows) {
+			if t.kind == "group" && p.kind == "user" { // p keeps the policies, Deny and boundary that it has by then
+				joined = now
+				joined.policies = slices.Clone(now.policies)
+				for _, pol := range t.policies {
+					if i := slices.IndexFunc(now.policies, func(o policy) bool { return o.Source == pol.Source }); i >= 0 {
+						pol.Doc = now.policies[i].Doc // in the version that it has by then
+					}
+					joined.policies = append(joined.policies, pol)
+				}
+				allows = func(q principal) []string {
+					if len(allowsMore(p, q, a.now)) == 0 {
+						return nil
+					}
+					// What p's own policies give by then doesn't come from the group.
+					alone := q
+					alone.policies = q.policies[:len(now.policies)]
+					return allowsMore(alone, q, a.now)
+				}
+			}
+			for _, lines := range unblock(can, joined, t, allows) {
 				got.freed = append(got.freed, lines...)
 			}
 			got.why = slices.Concat(allows(joined), canRaise(can, t), got.freed)
@@ -45,7 +64,7 @@ func gives(p principal, a *account) func(target string) []string {
 				only := *a
 				only.roleTrust = blocked
 				t := a.principals[arn]
-				out = unblock(p, t, t, a.now, func(q principal) []string { return targetSet(assumeRole(q, &only)) })
+				out = unblock(can, t, t, func(q principal) []string { return targetSet(assumeRole(q, &only)) })
 			}
 			opens[arn] = out
 		}
@@ -229,6 +248,11 @@ var kinds = map[string]string{"user": "User", "role": "Role", "group": "Group"}
 // may reports whether p may do action, which changes resource, on it.
 func may(p principal, action, resource string, now time.Time) bool {
 	return !protected(resource) && evaluate(p, []string{action}, []string{resource}, nil, "", false, now) != nil
+}
+
+// anyMay reports whether one of these may.
+func anyMay(all []principal, action, resource string, now time.Time) bool {
+	return slices.ContainsFunc(all, func(q principal) bool { return may(q, action, resource, now) })
 }
 
 // canRaise lists the ways to add any permission to t itself: a policy for it or
