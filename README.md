@@ -148,9 +148,30 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
   raised or unblocked: service-linked roles (`/aws-service-role/`) and those of IAM Identity
   Center (`/aws-reserved/sso.amazonaws.com/`). Assuming or passing them counts as before,
   and so does a new version of a customer-managed policy that they have.
-- `permission_delta`, beside `granted_by`, lists what these targets give together, and the
-  removals of the principal's own blocks. Paths that don't use what a target has carry it
-  only for those removals:
+- **What the principal can create is a target too** (`create` in `paths.json`,
+  `iam/create.go`): a new user, role or group, which starts without policies.
+  - One name must fit every action: creating it, those of the path and, if the path
+    compares, one that gives it more access. Create on `role/app-*` and attach on
+    `role/other-*` is closed. A name with a path counts, one that is taken doesn't.
+  - The principal writes the trust policy of a new role, so it can trust the principal or
+    any service. That is why a new role is no target for `iam:UpdateAssumeRolePolicy` and
+    `sts:AssumeRole`. Creating alone opens nothing.
+  - Another user or role that the principal can act as may create it. If the principal first
+    has to give that one the permission, only the path that gives it is open.
+  - A role that the principal can delete (`iam:DeleteRole`, and `iam:DetachRolePolicy` or
+    `iam:DeleteRolePolicy` if it has policies) and create again counts as new.
+  - `latent` names it: `can reach a new role, such as <arn>, which doesn't exist yet`, or
+    `which takes the place of the one that exists`. The ARN is an example and never in
+    `targets`, which has only what exists. `permission_delta` says who makes it and how.
+  - A `Condition` that can't be decided counts as open, such as one on
+    `iam:PermissionsBoundary`. It is in `undecided_conditions` after its action:
+    `iam:CreateRole StringEquals:iam:PermissionsBoundary`. A `Condition` on a key that the
+    action never has, such as `iam:PolicyARN` for `iam:CreateRole`, is decided as AWS does.
+- **An existing user that gives nothing by itself** counts for access keys and login profiles
+  if the principal can put it in a group that gives more (`iam:AddUserToGroup`).
+- `permission_delta`, beside `granted_by`, lists what these targets give together, how a new
+  target is made, and the removals of the principal's own blocks. Paths that don't use what a
+  target has carry it only for the last two:
   - what they are allowed and why it is more, as
     `s3:GetObject on arn:aws:s3:::b/* (the principal's policies don't allow all of it)`,
     `iam:CreateAccessKey (the principal is denied it)` or
@@ -162,7 +183,11 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
     take a block off the target, or off a role that the target can assume. If several
     blocks hide the same thing, each has its own entry;
   - `the principal can iam:DeleteUserPolicy on <itself>, which removes its own Deny`: how it
-    can first take a block off itself.
+    can first take a block off itself;
+  - `the principal can iam:CreateRole on <role>, which makes a role that trusts whom the
+    principal wants`, or `the principal can act as <user>, which can iam:CreateRole on ...`:
+    how a new target is made;
+  - `the principal can iam:AddUserToGroup on <group>, which gives <user> more access`.
 - **transform compares IAM policies only.** A resource policy, such as one on a bucket
   or a key, can give the target more, and transform doesn't see it: a target that gets
   its access only that way counts as harmless.
@@ -175,8 +200,8 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
   another `Condition`, isn't taken off, so a target that is blocked can still count.
 - Who joins a group keeps its own policies, `Deny` and boundary, but for those that it can
   remove, so only what the group adds, and they don't block, counts.
-- If no user, role or group gives more, such a path is closed, also with `Resource: "*"`:
-  the snapshot has all of them. The same holds for iam-005 and iam-009 if the account has
+- If no user, role or group gives more, and the principal can't make one that does, such a
+  path is closed, also with `Resource: "*"`: the snapshot has all of them. The same holds for iam-005 and iam-009 if the account has
   roles, but none that counts. Other paths that add a policy, and those on resources of
   other services, still have the `latent` form.
 - What stays undecided or isn't followed:
@@ -191,7 +216,12 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
     provider doesn't count.
   - Above 200 ways to combine the removals of one principal, it counts as if all blocks
     were gone and each `Allow` stayed. Above 32 mixes of groups that a user could be put
-    in, that user counts as able to do everything that its blocks allow.
+    in, that user counts as able to do everything that its blocks allow. If 5000
+    beginnings of a name don't tell whether one fits all patterns, the path counts as
+    open, and `latent` has an ARN that ends in `*`.
+  - What the principal could make or change besides: rename a user or group
+    (`iam:UpdateUser`, `iam:UpdateGroup`) so that other `Resource` patterns fit it, create a
+    policy, an instance profile or an identity provider, or give a function another role.
 - Transform refuses a policy that doesn't follow AWS's grammar, such as one with
   a misspelled or repeated key: it is an input error that names the policy.
 - `internal/policydoc` parses AWS policy JSON, for iam, s3 and lambda. KMS and
