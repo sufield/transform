@@ -231,8 +231,8 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 		acct.now.searches = left
 		left -= fields
 		esc := map[string]any{}
-		admin := acct.admins[p.arn]
-		snap.admins[p.arn] = admin
+		snap.admins[p.arn] = acct.admins[p.arn]
+		closed := unlimited(p, acct.now) // nothing to escalate to: every path is closed
 		for _, pol := range p.policies {
 			snap.documents[pol.Source] = pol.Doc.Text
 		}
@@ -240,7 +240,7 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 		opened := map[string][]func() string{} // by field: see surely
 		var own []ownState
 		whole := true // own has all of them
-		if !admin {   // already admin: nothing to escalate to, every path is closed
+		if !closed {
 			if whole = acct.within(func() { own = acct.ownStates(p, true) }); !whole {
 				own = acct.ownStates(p, false)
 			}
@@ -254,7 +254,7 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 			var grants []Grant
 			var delta []string
 			var to outcome
-			if !admin {
+			if !closed {
 				grants, delta, to = acct.open(p, own, whole, target, path)
 				opened[field] = append(opened[field], func() string { return surely.storedData(p, target, path, targetSet(grants)) })
 			}
@@ -320,7 +320,7 @@ func Transform(ctx context.Context, db *sql.DB, opt Options) (*Snapshot, error) 
 			Properties: map[string]any{"identity": map[string]any{
 				"kind":       p.kind,
 				"escalation": esc,
-				"policies":   policyLists(p, admin),
+				"policies":   policyLists(p, adminAccessOf(p, acct.now)),
 			}},
 		})
 	}
@@ -1050,8 +1050,9 @@ func (s *Snapshot) Grants() ([]ControlGrant, error) {
 	return out, nil
 }
 
-// Admin reports whether the principal already has full access; such
-// principals get has_admin_access and every escalation field closed.
+// Admin reports whether the principal surely has full access: has_admin_access is
+// true. Its escalation fields are all closed only if it has no Deny or boundary
+// that takes something away.
 func (s *Snapshot) Admin(assetID string) bool { return s.admins[assetID] }
 
 // Admins lists the already-admin principals, sorted.

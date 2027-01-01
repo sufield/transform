@@ -59,11 +59,12 @@ type statementOut struct {
 	Condition   condition `json:"Condition,omitempty"`
 }
 
-// policyLists is identity.policies: has_admin_access and every statement
+// policyLists is identity.policies: has_admin_access, left out if the snapshot
+// can't tell, so that Stave reports the control as undecided, and every statement
 // that applies to p. All three lists are always there: capture fails on a
 // refused call, so a NULL list in the snapshot means the principal has none.
 // It does not write has_inline_policies, which would start another control.
-func policyLists(p principal, admin bool) map[string]any {
+func policyLists(p principal, admin certainty) map[string]any {
 	lists := map[string][]map[string]any{"attached_policies": {}, "inline_policies": {}, "group_policies": {}}
 	sorted := slices.Clone(p.policies)
 	slices.SortStableFunc(sorted, func(a, b policy) int {
@@ -84,7 +85,10 @@ func policyLists(p principal, admin bool) map[string]any {
 		}
 		lists[pol.list] = append(lists[pol.list], entry)
 	}
-	out := map[string]any{"has_admin_access": admin}
+	out := map[string]any{}
+	if admin != maybeAdmin {
+		out["has_admin_access"] = admin == fullAdmin
+	}
 	for name, l := range lists {
 		out[name] = l
 	}

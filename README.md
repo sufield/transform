@@ -36,7 +36,7 @@ snap, err := iam.Transform(ctx, db, iam.Options{}) // db: *sql.DB on the snapsho
 r, err := snap.Reader()                            // obs.v0.1 JSON
 grants := snap.Evidence(assetARN, "create_access_key")
 doc, ok := snap.Document(grants[0].Policy)         // that policy as plain JSON
-admins := snap.Admins()                            // already admin, not escalating
+admins := snap.Admins()                            // surely have full access (has_admin_access is true)
 ```
 
 **transform interprets policies; libraries that use its evidence don't.** A
@@ -70,6 +70,27 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
   inline policies of a user's groups). All three are always there. An empty
   list means none, never "not collected": capture must fail on a refused
   call, as the privesc app's does. `CheckOutput` counts every statement.
+- **`identity.policies.has_admin_access`** (`iam/admin.go`) says whether a user or role has
+  full access. It needs an `Allow` of every action (`*` or `*:*`), or one with `NotAction`, on
+  `Resource: "*"`. Then the 29 IAM actions that can take over the account decide (`takeover`:
+  they add a policy, remove a block, make a user, role or group, make or change a key or
+  password, change a trust policy or pass a role):
+
+  | Of those, the principal may do on `*` | `has_admin_access` |
+  |---|---|
+  | all | `true`, also if other actions are denied or excluded, such as `s3:GetBucketPolicy` |
+  | some, or a `Deny` covers only some IAM resources | left out |
+  | none, such as with AWS's `PowerUserAccess` or a `Deny` of `iam:*` | `false` |
+
+  - It is also left out if an `Allow` with a `Condition` that can't be decided makes the
+    difference. Left out never means `false`: Stave reports the control as undecided.
+  - A `Deny` with such a `Condition` is no protection, as elsewhere. So `*` with the common
+    `Deny` of everything without MFA is `true`.
+  - The permissions boundary has to allow as much, by the same rule.
+  - Every path is closed only for who may do everything, without any `Deny` and without a
+    boundary that takes something away: there is nothing to escalate to. **Another admin keeps
+    its open paths.** `CTL.IAM.POLICY.ADMIN.001` covers only users, so a role with `*` and one
+    denied action would otherwise lose the findings of its paths and get none instead.
 - Steampipe reads only the first page of some lists, so 100 or more groups
   on a user, or inline or attached policies on a user or a group, is an
   input error, unless the source is `gaad`. A user's group that the
@@ -193,7 +214,7 @@ observation's `granted_by`, nor in a `Grant` written as JSON.
 
   | `reaches` | The path leads to |
   |---|---|
-  | `admin` | full access: `Action: "*"` on `Resource: "*"`, without a `Deny`, a boundary or a `Condition` |
+  | `admin` | full access: someone for whom `has_admin_access` is `true` |
   | `unknown` | something that the snapshot doesn't have |
   | `sensitive` | someone who may read, open, destroy or remove a guard, on any resource. Read: stored data, such as secrets. Open: let themselves or others read it, such as by `s3:PutBucketPolicy`. Destroy: delete stored data, its backups or its key, turn off logging, monitoring or threat detection, or stop what runs, such as by `s3:DeleteBucket`, `cloudtrail:StopLogging` or `ec2:TerminateInstances`. Remove a guard: take away or weaken what protects stored data, its backups or the account, such as by `organizations:DetachPolicy`, `backup:DeleteBackupVaultLockConfiguration` or `s3:DeleteBucketPolicy`, which can remove a `Deny`. The actions are in `iam/sensitive.json` |
   | `limited` | anything else, such as writing logs |
@@ -561,8 +582,8 @@ Standard library only; the caller picks the SQLite driver (the app uses cgo
 `go test ./...` needs no emulator and checks that every package imports only
 the standard library and this module.
 
-`ec2/stavetest`, `lambda/stavetest`, `rds/stavetest`, `s3/stavetest` and
-`vpc/stavetest` run the output through Stave. Each is its own module, so that this one never lists Stave, and needs its
+`ec2/stavetest`, `iam/stavetest`, `lambda/stavetest`, `rds/stavetest`, `s3/stavetest`
+and `vpc/stavetest` run the output through Stave. Each is its own module, so that this one never lists Stave, and needs its
 own command:
 `cd ec2/stavetest && go test ./...`. CI runs all of them.
 

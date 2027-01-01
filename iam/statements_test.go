@@ -203,7 +203,7 @@ func TestCutListsAndMissingGroupAreInputErrors(t *testing.T) {
 	}
 }
 
-// The schema declares the three lists, closed and required.
+// The schema declares the three lists, closed and required. has_admin_access may be left out.
 func TestSchemaDeclaresPolicyLists(t *testing.T) {
 	var s struct {
 		Defs map[string]struct {
@@ -217,7 +217,7 @@ func TestSchemaDeclaresPolicyLists(t *testing.T) {
 	}
 	p := s.Defs["Policies"]
 	slices.Sort(p.Required)
-	if !slices.Equal(p.Required, []string{"attached_policies", "group_policies", "has_admin_access", "inline_policies"}) {
+	if !slices.Equal(p.Required, []string{"attached_policies", "group_policies", "inline_policies"}) {
 		t.Errorf("Policies requires %v", p.Required)
 	}
 	for _, name := range []string{"Policies", "PolicyStatement"} {

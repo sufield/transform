@@ -574,13 +574,13 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "has_admin_access",
         "attached_policies",
         "inline_policies",
         "group_policies"
       ],
       "properties": {
         "has_admin_access": {
+          "description": "Full access to the account. true: it has an Allow of every action, or with NotAction, on every resource, and may do every IAM action that can take over the account. false: it has no such Allow, or may do none of those actions on every resource. Missing: the snapshot can't tell, because a Condition decides it or only some of those actions or resources are left. Missing never means false: a control that reads it is undecided.",
           "type": "boolean"
         },
         "attached_policies": {

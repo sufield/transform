@@ -141,32 +141,3 @@ func permitted(p principal, action, resource string, now clock) (bool, []string)
 	}
 	return true, undecided
 }
-
-// isAdmin: an unconditional Allow of every action on every resource, with no
-// Deny anywhere and no boundary that narrows it. Such principals are listed
-// as admins (identity.policies.has_admin_access), not as escalating.
-func isAdmin(p principal, now clock) bool {
-	full := func(d document) bool {
-		for _, s := range d.Statement {
-			if s.Effect == effectAllow && slices.Contains(s.Action, "*") && slices.Contains(s.Resource, "*") {
-				if ok, und := applies(s, now); ok && len(und) == 0 {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	admin := false
-	for _, pol := range p.policies {
-		for _, s := range pol.Doc.Statement {
-			if s.Effect == effectDeny && !s.Idle() {
-				return false
-			}
-		}
-		admin = admin || full(pol.Doc)
-	}
-	if p.boundary != nil && !full(*p.boundary) {
-		return false
-	}
-	return admin
-}
